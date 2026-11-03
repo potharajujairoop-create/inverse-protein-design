@@ -52,6 +52,7 @@ frontend/build/
 *.ckpt
 *.onnx
 *.bin
+*.state
 checkpoints/
 models_cache/
 weights/

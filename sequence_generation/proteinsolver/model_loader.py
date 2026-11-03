@@ -1,4 +1,4 @@
-"""Model loader for initializing and loading ProteinSolver weights."""
+"""Model loader for initializing and loading official ProteinSolver weights."""
 
 import os
 from typing import Optional, Any
@@ -7,18 +7,23 @@ from sequence_generation.proteinsolver.exceptions import CheckpointNotFoundError
 
 
 class ProteinSolverModelLoader:
-    """Manages model checkpoint resolution and initialization for ProteinSolver."""
+    """Manages model checkpoint resolution and initialization for official ProteinSolver."""
 
     @staticmethod
     def load_model(config: ProteinSolverConfig) -> Any:
         """
         Loads the ProteinSolver model based on configuration.
         
+        Official checkpoint format:
+            A PyTorch state dictionary (.state or .pt) loaded into ProteinNet(
+                x_input_size=21, adj_input_size=2, hidden_size=128, output_size=20
+            ).
+            
         Args:
             config: ProteinSolverConfig with checkpoint_path, device, and use_mock flag.
             
         Returns:
-            Instantiated model object or MockModel placeholder.
+            Instantiated model object or MockProteinSolverModel placeholder.
             
         Raises:
             CheckpointNotFoundError: If checkpoint path is specified but does not exist.
@@ -41,13 +46,24 @@ class ProteinSolverModelLoader:
                 {"checkpoint_path": config.checkpoint_path}
             )
 
-        # In real mode: load using torch
         try:
             import torch
             device = torch.device(config.device if torch.cuda.is_available() and config.device == "cuda" else "cpu")
-            checkpoint = torch.load(config.checkpoint_path, map_location=device)
-            # In official ProteinSolver, checkpoint can be state_dict or complete model
-            return checkpoint
+            state_dict = torch.load(config.checkpoint_path, map_location=device)
+
+            from sequence_generation.proteinsolver.proteinnet import ProteinNet
+
+            net = ProteinNet(
+                x_input_size=config.x_input_size,
+                adj_input_size=config.adj_input_size,
+                hidden_size=config.hidden_size,
+                output_size=config.output_size,
+            )
+            net.load_state_dict(state_dict, strict=True)
+            net = net.to(device)
+            net.eval()
+            return net
+
         except ImportError:
             raise ModelLoadingError(
                 "PyTorch ('torch') is required to load real ProteinSolver checkpoints.",

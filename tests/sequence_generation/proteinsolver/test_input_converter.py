@@ -8,7 +8,10 @@ from input_processing.models import (
 )
 from sequence_generation.proteinsolver.input_converter import ProteinSolverInputConverter
 from sequence_generation.proteinsolver.exceptions import InputConversionError
-from sequence_generation.proteinsolver.models import MASK_TOKEN_INDEX, AA_TO_INDEX
+from sequence_generation.proteinsolver.models import (
+    MASK_TOKEN_INDEX,
+    AMINO_ACID_TO_IDX,
+)
 
 
 def _create_mock_structure_result(
@@ -73,6 +76,15 @@ def test_contact_graph_conversion_success():
     # With cutoff 5.0: edges are (0, 1), (1, 0), (1, 2), (2, 1) -> 4 directed edges
     assert len(graph.edge_distances) == 4
     assert all(d <= 5.0 for d in graph.edge_distances)
+    # Check 2D edge_attr: [norm_cart_dist, norm_seq_dist]
+    assert len(graph.edge_attr) == 4
+    assert all(len(attr) == 2 for attr in graph.edge_attr)
+    # For edge (0, 1) with d=4.0:
+    # norm_cart = (4.0 - 6.0) / 12.0 = -0.166667
+    # norm_seq = (1 - 0) / 68.1319 = 0.014677
+    assert pytest.approx(graph.edge_attr[0][0], rel=1e-3) == -0.166667
+    assert pytest.approx(graph.edge_attr[0][1], rel=1e-3) == 0.014677
+
     # Default node features are all MASK (20)
     assert graph.node_features == [MASK_TOKEN_INDEX, MASK_TOKEN_INDEX, MASK_TOKEN_INDEX]
 
@@ -83,11 +95,12 @@ def test_fixed_positions_encoding():
         [3.8, 0.0, 0.0],
     ]
     struct = _create_mock_structure_result(ca_coords)
-    # Fix position 0
+    # Fix position 0 to native Ala (in official vocabulary, 'A' is at index 2)
     graph = ProteinSolverInputConverter.convert_structure(struct, fixed_positions=[0])
 
-    assert graph.node_features[0] == AA_TO_INDEX["A"]  # Fixed to native Ala (0)
-    assert graph.node_features[1] == MASK_TOKEN_INDEX  # Position 1 remains masked
+    assert graph.node_features[0] == AMINO_ACID_TO_IDX["A"]
+    assert graph.node_features[0] == 2
+    assert graph.node_features[1] == MASK_TOKEN_INDEX  # Position 1 remains masked (20)
 
 
 def test_incompatible_structure_raises():

@@ -2,7 +2,7 @@
 
 import hashlib
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List
 
 from backend.schemas.candidate import (
     CandidateRecord,
@@ -45,6 +45,7 @@ class ProteinSolverCandidateConverter:
         for idx, seq in enumerate(inference_result.sequences):
             cand_id = cls._generate_candidate_id(seq)
             raw_score = inference_result.raw_scores[idx] if idx < len(inference_result.raw_scores) else None
+            mean_log_prob = inference_result.log_probabilities[idx] if idx < len(inference_result.log_probabilities) else None
 
             provenance = ModelProvenanceRecord(
                 model_name="proteinsolver",
@@ -54,6 +55,7 @@ class ProteinSolverCandidateConverter:
                     "structure_id": input_graph.structure_id,
                     "chain_id": input_graph.chain_id,
                     "cutoff_distance": input_graph.cutoff_distance,
+                    "mean_log_prob": mean_log_prob,
                     "is_mock": inference_result.is_mock,
                     **inference_result.generation_parameters
                 },
