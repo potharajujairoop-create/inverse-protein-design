@@ -1,0 +1,87 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Node / Frontend
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-debug.log*
+frontend/dist/
+frontend/.next/
+frontend/build/
+
+# Checkpoints, Model weights, and large datasets
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+checkpoints/
+models_cache/
+weights/
+data/raw/
+data/processed/
+
+# Scientific & PDB data caches
+*.pdb
+*.cif
+*.dssp
+!sample_data/*.pdb
+
+# Structure prediction outputs
+structure_prediction/cache/
+structure_prediction/runs/
+
+# IDE / Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Testing and coverage
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/
+
+# Logs and outputs
+logs/
+*.log

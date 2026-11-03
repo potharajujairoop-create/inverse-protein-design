@@ -1,0 +1,1 @@
+"""Thermostability prediction module."""
