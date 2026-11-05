@@ -1,0 +1,6 @@
+candidate_index,candidate_id,sequence,length,primary_score,raw_score,ll_fullseq,ll_withcoord,perplexity,sequence_identity_pct,validation_status,model_name
+1,cand_be7a645b9cbb,MNAVRWNANGGTQAGTPEPA,20,-1.9349,-1.9349,-1.9349,-1.9349,6.9231,30.0,valid,esmif1
+2,cand_cb15fbd9b4c1,FDTARWIQKGGGNAGEPPPP,20,-1.569,-1.569,-1.569,-1.569,4.8019,35.0,valid,esmif1
+3,cand_81419c7b6dda,MADRRWYKRGGYNAGERAPA,20,-1.7001,-1.7001,-1.7001,-1.7001,5.4746,30.0,valid,esmif1
+4,cand_ac9a0677e5a8,ASKKQWLDRGGQKAGQPAPK,20,-1.5448,-1.5448,-1.5448,-1.5448,4.6869,40.0,valid,esmif1
+5,cand_1622fe3508fc,QGNESWAEKGGLLAGAPAPP,20,-1.6112,-1.6112,-1.6112,-1.6112,5.0087,30.0,valid,esmif1

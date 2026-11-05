@@ -1,0 +1,114 @@
+{
+  "status": "SUCCESS",
+  "benchmark_timestamp": "2026-11-04T18:35:07Z",
+  "hardware_environment": {
+    "os": "Windows 11",
+    "machine": "AMD64",
+    "python_version": "3.13.14",
+    "pytorch_version": "2.11.0+cpu",
+    "device": "cpu",
+    "memory_init_mb": 239.43,
+    "memory_after_load_mb": 2586.46,
+    "memory_peak_mb": 2395.8
+  },
+  "target_structure": {
+    "pdb_path": "sample_data\\1L2Y.pdb",
+    "structure_id": "1L2Y",
+    "selected_chain": "A",
+    "sequence_length": 20,
+    "native_sequence": "NLYIQWLKDGGPSSGRPPPS",
+    "native_scoring": {
+      "ll_fullseq": -1.7349,
+      "ll_withcoord": -1.7349,
+      "perplexity": 5.6685
+    }
+  },
+  "model_specifications": {
+    "model_name": "esm_if1_gvp4_t16_142M_UR50",
+    "checkpoint_path": "sequence_generation\\esmif1\\checkpoints\\esm_if1_gvp4_t16_142M_UR50.pt",
+    "checkpoint_file_size_bytes": 1700450121,
+    "checkpoint_sha256": "be4ba36edec22a9bfaa4946ff6b2815f1f19d8a3d7e0eada8b796d5a0eae9fd4",
+    "parameter_count": 141662150,
+    "alphabet_all_toks": 35,
+    "load_time_seconds": 5.361
+  },
+  "sampling_telemetry": {
+    "num_candidates": 5,
+    "temperature": 1.0,
+    "random_seed": 42,
+    "total_generation_time_seconds": 4.254,
+    "mean_generation_latency_per_seq_seconds": 0.851
+  },
+  "candidates": [
+    {
+      "candidate_index": 1,
+      "candidate_id": "cand_be7a645b9cbb",
+      "sequence": "MNAVRWNANGGTQAGTPEPA",
+      "length": 20,
+      "primary_score": -1.9349,
+      "raw_score": -1.9349,
+      "ll_fullseq": -1.9349,
+      "ll_withcoord": -1.9349,
+      "perplexity": 6.9231,
+      "sequence_identity_pct": 30.0,
+      "validation_status": "valid",
+      "model_name": "esmif1"
+    },
+    {
+      "candidate_index": 2,
+      "candidate_id": "cand_cb15fbd9b4c1",
+      "sequence": "FDTARWIQKGGGNAGEPPPP",
+      "length": 20,
+      "primary_score": -1.569,
+      "raw_score": -1.569,
+      "ll_fullseq": -1.569,
+      "ll_withcoord": -1.569,
+      "perplexity": 4.8019,
+      "sequence_identity_pct": 35.0,
+      "validation_status": "valid",
+      "model_name": "esmif1"
+    },
+    {
+      "candidate_index": 3,
+      "candidate_id": "cand_81419c7b6dda",
+      "sequence": "MADRRWYKRGGYNAGERAPA",
+      "length": 20,
+      "primary_score": -1.7001,
+      "raw_score": -1.7001,
+      "ll_fullseq": -1.7001,
+      "ll_withcoord": -1.7001,
+      "perplexity": 5.4746,
+      "sequence_identity_pct": 30.0,
+      "validation_status": "valid",
+      "model_name": "esmif1"
+    },
+    {
+      "candidate_index": 4,
+      "candidate_id": "cand_ac9a0677e5a8",
+      "sequence": "ASKKQWLDRGGQKAGQPAPK",
+      "length": 20,
+      "primary_score": -1.5448,
+      "raw_score": -1.5448,
+      "ll_fullseq": -1.5448,
+      "ll_withcoord": -1.5448,
+      "perplexity": 4.6869,
+      "sequence_identity_pct": 40.0,
+      "validation_status": "valid",
+      "model_name": "esmif1"
+    },
+    {
+      "candidate_index": 5,
+      "candidate_id": "cand_1622fe3508fc",
+      "sequence": "QGNESWAEKGGLLAGAPAPP",
+      "length": 20,
+      "primary_score": -1.6112,
+      "raw_score": -1.6112,
+      "ll_fullseq": -1.6112,
+      "ll_withcoord": -1.6112,
+      "perplexity": 5.0087,
+      "sequence_identity_pct": 30.0,
+      "validation_status": "valid",
+      "model_name": "esmif1"
+    }
+  ]
+}
