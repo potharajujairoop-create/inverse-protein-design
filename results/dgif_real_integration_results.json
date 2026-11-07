@@ -1,0 +1,307 @@
+{
+  "metadata": {
+    "timestamp": "2026-11-07T12:43:06+0530",
+    "target": "1L2Y_A",
+    "temperature": 1.0,
+    "seeds": [
+      42,
+      43,
+      44
+    ],
+    "device": "cpu"
+  },
+  "checkpoints": {
+    "esmif1": {
+      "path": "sequence_generation/esmif1/checkpoints/esm_if1_gvp4_t16_142M_UR50.pt",
+      "size_bytes": 1700450121,
+      "sha256": "be4ba36edec22a9bfaa4946ff6b2815f1f19d8a3d7e0eada8b796d5a0eae9fd4",
+      "verified": true
+    },
+    "solubility": {
+      "path": "dgif_guided_generation/checkpoints/classifier_head_solubility_epoch_last.pt",
+      "size_bytes": 1056223,
+      "sha256": "d84472fc2d046cb523e211812d180a348763df7f13d68ca36c0158043e7fa24f",
+      "verified": true
+    },
+    "thermostability": {
+      "path": "dgif_guided_generation/checkpoints/classifier_head_stability_epoch_last.pt",
+      "size_bytes": 1054175,
+      "sha256": "668fa4b040544108b94e664bf955efa4040ac0ed00daf48898d7090f77746a86",
+      "verified": true
+    }
+  },
+  "input_structure": {
+    "structure_id": "1L2Y",
+    "chain_id": "A",
+    "sequence_length": 20,
+    "native_sequence": "NLYIQWLKDGGPSSGRPPPS",
+    "coordinate_shape": [
+      20,
+      3,
+      3
+    ],
+    "validation_status": "PASSED",
+    "missing_atoms": {}
+  },
+  "modes": {
+    "unguided_baseline": {
+      "mode": "unguided_baseline",
+      "total_runtime_s": 4.73,
+      "candidates": [
+        {
+          "seed": 42,
+          "candidate_id": "cand_be7a645b9cbb",
+          "sequence": "MNAVRWNANGGTQAGTPEPA",
+          "runtime_s": 0.97,
+          "scores": {
+            "native_log_likelihood": -1.9348665237426759,
+            "native_perplexity": 6.92311992156855,
+            "solubility_raw_logits": [
+              0.6501657962799072,
+              -0.6159657835960388
+            ],
+            "solubility_p_soluble": 0.21992017328739166,
+            "thermostability_raw_pred": -1.2854291200637817
+          }
+        },
+        {
+          "seed": 43,
+          "candidate_id": "cand_cb15fbd9b4c1",
+          "sequence": "FDTARWIQKGGGNAGEPPPP",
+          "runtime_s": 0.99,
+          "scores": {
+            "native_log_likelihood": -1.569013500213623,
+            "native_perplexity": 4.80190877446126,
+            "solubility_raw_logits": [
+              0.34977051615715027,
+              -0.3206017017364502
+            ],
+            "solubility_p_soluble": 0.3384135067462921,
+            "thermostability_raw_pred": -0.4476096034049988
+          }
+        },
+        {
+          "seed": 44,
+          "candidate_id": "cand_81419c7b6dda",
+          "sequence": "MADRRWYKRGGYNAGERAPA",
+          "runtime_s": 0.93,
+          "scores": {
+            "native_log_likelihood": -1.7001209259033203,
+            "native_perplexity": 5.474609373784855,
+            "solubility_raw_logits": [
+              0.35070550441741943,
+              -0.3979748785495758
+            ],
+            "solubility_p_soluble": 0.32110893726348877,
+            "thermostability_raw_pred": 0.9781442284584045
+          }
+        }
+      ]
+    },
+    "solubility_guided": {
+      "mode": "solubility_guided",
+      "total_runtime_s": 29.26,
+      "candidates": [
+        {
+          "seed": 42,
+          "candidate_id": "sol_seed_42",
+          "sequence": "MNAVRWNANGGTQAGTPEPA",
+          "runtime_s": 9.29,
+          "scores": {
+            "native_log_likelihood": -1.934866714477539,
+            "native_perplexity": 6.923121242049008,
+            "solubility_raw_logits": [
+              0.6501659154891968,
+              -0.6159660816192627
+            ],
+            "solubility_p_soluble": 0.2199201136827469,
+            "thermostability_raw_pred": -1.285428524017334
+          },
+          "guidance_loss_mean": 0.8292455359509117,
+          "guidance_loss_final": 0.11814070492982864,
+          "telemetry_steps": 19
+        },
+        {
+          "seed": 43,
+          "candidate_id": "sol_seed_43",
+          "sequence": "FDTARWIQKGGGNAGEPPPP",
+          "runtime_s": 9.02,
+          "scores": {
+            "native_log_likelihood": -1.5690139770507812,
+            "native_perplexity": 4.80191106419034,
+            "solubility_raw_logits": [
+              0.34977057576179504,
+              -0.32060182094573975
+            ],
+            "solubility_p_soluble": 0.3384134769439697,
+            "thermostability_raw_pred": -0.44760873913764954
+          },
+          "guidance_loss_mean": 0.583402224669331,
+          "guidance_loss_final": 0.06138670817017555,
+          "telemetry_steps": 19
+        },
+        {
+          "seed": 44,
+          "candidate_id": "sol_seed_44",
+          "sequence": "MADRRWYKRGGYNAGERAPR",
+          "runtime_s": 8.68,
+          "scores": {
+            "native_log_likelihood": -1.6055356979370117,
+            "native_perplexity": 4.980526946241024,
+            "solubility_raw_logits": [
+              0.3427930772304535,
+              -0.391376793384552
+            ],
+            "solubility_p_soluble": 0.32428035140037537,
+            "thermostability_raw_pred": 0.9743838310241699
+          },
+          "guidance_loss_mean": 0.5870283783266419,
+          "guidance_loss_final": 0.06791624426841736,
+          "telemetry_steps": 19
+        }
+      ]
+    },
+    "thermostability_guided": {
+      "mode": "thermostability_guided",
+      "total_runtime_s": 29.41,
+      "candidates": [
+        {
+          "seed": 42,
+          "candidate_id": "thermo_seed_42",
+          "sequence": "MNAVRWNANGGTQAGTPEPA",
+          "runtime_s": 8.67,
+          "scores": {
+            "native_log_likelihood": -1.934866714477539,
+            "native_perplexity": 6.923121242049008,
+            "solubility_raw_logits": [
+              0.6501659154891968,
+              -0.6159660816192627
+            ],
+            "solubility_p_soluble": 0.2199201136827469,
+            "thermostability_raw_pred": -1.285428524017334
+          },
+          "guidance_loss_mean": -372.8424879375257,
+          "guidance_loss_final": -326.42083740234375,
+          "telemetry_steps": 19
+        },
+        {
+          "seed": 43,
+          "candidate_id": "thermo_seed_43",
+          "sequence": "FDTARWIQKGGGNAGEPPPP",
+          "runtime_s": 9.12,
+          "scores": {
+            "native_log_likelihood": -1.5690139770507812,
+            "native_perplexity": 4.80191106419034,
+            "solubility_raw_logits": [
+              0.34977057576179504,
+              -0.32060182094573975
+            ],
+            "solubility_p_soluble": 0.3384134769439697,
+            "thermostability_raw_pred": -0.44760873913764954
+          },
+          "guidance_loss_mean": -275.05936233620895,
+          "guidance_loss_final": -436.0095520019531,
+          "telemetry_steps": 19
+        },
+        {
+          "seed": 44,
+          "candidate_id": "thermo_seed_44",
+          "sequence": "MADRRWYKRGGYNAGERAPR",
+          "runtime_s": 9.22,
+          "scores": {
+            "native_log_likelihood": -1.6055356979370117,
+            "native_perplexity": 4.980526946241024,
+            "solubility_raw_logits": [
+              0.3427930772304535,
+              -0.391376793384552
+            ],
+            "solubility_p_soluble": 0.32428035140037537,
+            "thermostability_raw_pred": 0.9743838310241699
+          },
+          "guidance_loss_mean": -227.8617962536059,
+          "guidance_loss_final": -247.91336059570312,
+          "telemetry_steps": 19
+        }
+      ]
+    },
+    "dual_guided": {
+      "mode": "dual_guided",
+      "total_runtime_s": 29.12,
+      "candidates": [
+        {
+          "seed": 42,
+          "candidate_id": "dual_seed_42",
+          "sequence": "MNAVRWNANGGTQAGTPEPA",
+          "runtime_s": 8.94,
+          "scores": {
+            "native_log_likelihood": -1.934866714477539,
+            "native_perplexity": 6.923121242049008,
+            "solubility_raw_logits": [
+              0.6501659154891968,
+              -0.6159660816192627
+            ],
+            "solubility_p_soluble": 0.2199201136827469,
+            "thermostability_raw_pred": -1.285428524017334
+          },
+          "guidance_loss_mean": -371.0798936141165,
+          "solubility_loss_mean": 1.468163622053046,
+          "thermostability_loss_mean": -372.5480579576994,
+          "kl_loss_mean": 0.0,
+          "telemetry_steps": 19
+        },
+        {
+          "seed": 43,
+          "candidate_id": "dual_seed_43",
+          "sequence": "FDTARWIQKGGGNAGEPPPP",
+          "runtime_s": 8.8,
+          "scores": {
+            "native_log_likelihood": -1.5690139770507812,
+            "native_perplexity": 4.80191106419034,
+            "solubility_raw_logits": [
+              0.34977057576179504,
+              -0.32060182094573975
+            ],
+            "solubility_p_soluble": 0.3384134769439697,
+            "thermostability_raw_pred": -0.44760873913764954
+          },
+          "guidance_loss_mean": -273.80422449739353,
+          "solubility_loss_mean": 1.0628178049074977,
+          "thermostability_loss_mean": -274.8670438967253,
+          "kl_loss_mean": 0.0,
+          "telemetry_steps": 19
+        },
+        {
+          "seed": 44,
+          "candidate_id": "dual_seed_44",
+          "sequence": "MADRRWYKRGGYNAGERAPR",
+          "runtime_s": 9.1,
+          "scores": {
+            "native_log_likelihood": -1.6055356979370117,
+            "native_perplexity": 4.980526946241024,
+            "solubility_raw_logits": [
+              0.3427930772304535,
+              -0.391376793384552
+            ],
+            "solubility_p_soluble": 0.32428035140037537,
+            "thermostability_raw_pred": 0.9743838310241699
+          },
+          "guidance_loss_mean": -226.5598043140612,
+          "solubility_loss_mean": 1.094469541781827,
+          "thermostability_loss_mean": -227.65427350997925,
+          "kl_loss_mean": 0.0,
+          "telemetry_steps": 19
+        }
+      ]
+    }
+  },
+  "invariants": {
+    "esmif1_immutable": true,
+    "solubility_discriminator_immutable": true,
+    "thermostability_discriminator_immutable": true,
+    "cross_attention_invariant": true,
+    "self_attention_kv_only_perturbed": true,
+    "all_sequences_valid_length_20": true,
+    "all_sequences_canonical_only": true,
+    "no_mock_used": true
+  }
+}
