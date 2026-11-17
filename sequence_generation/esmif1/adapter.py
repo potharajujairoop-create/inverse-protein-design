@@ -26,6 +26,9 @@ class ESMIF1Adapter:
 
     def __init__(self, config: Optional[ESMIF1Config] = None):
         self.config = config or ESMIF1Config()
+        if not self.config.use_mock and self.config.checkpoint_path is None:
+            from sequence_generation.common.checkpoint_resolution import resolve_checkpoint_path
+            self.config.checkpoint_path = resolve_checkpoint_path("esmif1", None)
         self.bundle: ESMIF1ModelBundle = ESMIF1ModelLoader.load_model(self.config)
         self.model = self.bundle.model
         self.alphabet = self.bundle.alphabet
