@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 40
 
     env:
-      IPDP_DATABASE_URL: sqlite:///:memory:
+      IPDP_DATABASE_URL: "sqlite:///:memory:"
 
     steps:
       - name: Check out verification branch
