@@ -20,6 +20,9 @@ DEFAULT_MODEL_VARIANT: str = "Distilled"
 SUPPORTED_PREDICTION_TYPES: Set[str] = {"S"}
 DEFAULT_PREDICTION_TYPE: str = "S"
 
+# Default subprocess timeout for lightweight runtime environment probing
+DEFAULT_PROBE_TIMEOUT_SECONDS: float = 30.0
+
 # Maximum sequence length supported by upstream ESM architecture without truncation.
 # Upstream silently truncates at 1022 residues; in IPDP-2, silent truncation is rejected.
 MAX_SEQUENCE_LENGTH: int = 1022
@@ -45,6 +48,7 @@ class NetSolPConfig:
     expected_assets: Optional[List[str]] = None
     device: str = "cpu"
     timeout_seconds: float = 120.0
+    probe_timeout_seconds: float = DEFAULT_PROBE_TIMEOUT_SECONDS
     num_threads: Optional[int] = None
     max_batch_chunk_size: Optional[int] = None
     allow_unverified_python: bool = False
@@ -96,6 +100,11 @@ class NetSolPConfig:
         if self.timeout_seconds <= 0:
             raise NetSolPConfigurationError(
                 f"timeout_seconds must be positive, got {self.timeout_seconds}."
+            )
+
+        if self.probe_timeout_seconds <= 0:
+            raise NetSolPConfigurationError(
+                f"probe_timeout_seconds must be positive, got {self.probe_timeout_seconds}."
             )
 
         if self.num_threads is not None and self.num_threads <= 0:

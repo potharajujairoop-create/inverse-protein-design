@@ -182,7 +182,8 @@ def test_solubility_strict_vs_corrected_demonstrably_distinct(
         thermostability_predictor=mock_thermostability_predictor,
     )
 
-    hidden1 = torch.randn((1, 512), requires_grad=True)
+    gen = torch.Generator().manual_seed(42)
+    hidden1 = torch.randn((1, 512), generator=gen, requires_grad=True)
     hidden2 = hidden1.detach().clone().requires_grad_(True)
 
     loss_strict, val_strict = eval_strict.evaluate_solubility_loss(hidden1)

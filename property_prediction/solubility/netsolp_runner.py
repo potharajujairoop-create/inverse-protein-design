@@ -22,6 +22,7 @@ from property_prediction.solubility.exceptions import (
     NetSolPSequenceMismatchError,
 )
 from property_prediction.solubility.netsolp_config import (
+    DEFAULT_PROBE_TIMEOUT_SECONDS,
     NetSolPConfig,
     enforce_python_compatibility,
 )
@@ -123,7 +124,9 @@ class NetSolPRealRunner(BaseNetSolPRunner):
 
         return True
 
-    def probe_runtime_environment(self) -> Tuple[bool, str, Dict[str, str]]:
+    def probe_runtime_environment(
+        self, timeout: Optional[float] = None
+    ) -> Tuple[bool, str, Dict[str, str]]:
         """Lightweight diagnostic probe verifying isolated interpreter and ONNX CPU provider.
 
         Does not initialize an ONNX inference session or load model weights.
@@ -149,12 +152,18 @@ class NetSolPRealRunner(BaseNetSolPRunner):
             "esm={getattr(esm, \"__version__\", \"installed\")}|cpu={has_cpu}')"
         )
 
+        timeout_val = (
+            timeout
+            if timeout is not None
+            else getattr(self.config, "probe_timeout_seconds", DEFAULT_PROBE_TIMEOUT_SECONDS)
+        )
+
         try:
             proc = subprocess.run(
                 [python_exe, "-c", probe_code],
                 capture_output=True,
                 text=True,
-                timeout=10.0,
+                timeout=timeout_val,
                 shell=False,
             )
             if proc.returncode != 0:
