@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - verify-step-7y-posix-symlinks
-        paths:
+    paths:
       - "backend/**"
       - "orchestration/**"
       - "property_prediction/**"
@@ -16,7 +16,7 @@ on:
       - "tests/persistence/**"
       - "requirements-step-7y-ci.txt"
       - ".github/workflows/step-7y-posix-symlinks.yml"
-  workflow_dispatch:
+  workflow_dispatch: {}
 
 permissions:
   contents: read
