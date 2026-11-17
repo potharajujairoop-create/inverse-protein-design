@@ -23,6 +23,9 @@ class ProteinSolverAdapter:
 
     def __init__(self, config: Optional[ProteinSolverConfig] = None):
         self.config = config or ProteinSolverConfig()
+        if not self.config.use_mock and self.config.checkpoint_path is None:
+            from sequence_generation.common.checkpoint_resolution import resolve_checkpoint_path
+            self.config.checkpoint_path = resolve_checkpoint_path("proteinsolver", None)
         self.model = ProteinSolverModelLoader.load_model(self.config)
         self.engine = ProteinSolverInferenceEngine(self.model, self.config)
 

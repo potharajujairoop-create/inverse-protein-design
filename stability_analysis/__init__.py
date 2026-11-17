@@ -1,1 +1,1 @@
-"""Optional stability analysis package (e.g., RaSP)."""
+"""Candidate stability analysis package."""

@@ -23,6 +23,9 @@ class ProteinMPNNAdapter:
 
     def __init__(self, config: Optional[ProteinMPNNConfig] = None):
         self.config = config or ProteinMPNNConfig()
+        if not self.config.use_mock and self.config.checkpoint_path is None:
+            from sequence_generation.common.checkpoint_resolution import resolve_checkpoint_path
+            self.config.checkpoint_path = resolve_checkpoint_path("proteinmpnn", None)
         self.model = ProteinMPNNModelLoader.load_model(self.config)
         self.engine = ProteinMPNNInferenceEngine(self.model, self.config)
 
