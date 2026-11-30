@@ -13,7 +13,7 @@ Tests verify:
    - Completed prediction on valid Colab import updates the pending record to status="completed".
    - Output structure path, format ("pdb"), and structure_file_sha256 are persisted.
    - Predictor name is "esmfold", predictor version is "esm-2.0.0", checkpoint is "esmfold_v1".
-   - Confidence provenance is "adapter_verified".
+   - Confidence provenance is "user_declared" (quarantined from external Colab package).
    - Mean pLDDT score is persisted correctly.
    - Mock quarantine: mock prediction persisted with is_mock=True.
    - Failed prediction attempt is persisted with status="failed", error_message, and null artifact paths.
@@ -436,7 +436,7 @@ def test_6_import_updates_pending_to_completed_with_metrics(test_setup):
         assert rec1.output_structure_format == "pdb"
         assert len(rec1.structure_file_sha256) == 64
         assert rec1.mean_plddt == 88.5
-        assert rec1.confidence_provenance == "adapter_verified"
+        assert rec1.confidence_provenance == "user_declared"
         assert rec1.completed_at is not None
 
 
@@ -723,7 +723,7 @@ def test_15_sequence_mismatch_during_import_persisted_as_failed(test_setup):
 
 
 def test_16_disk_artifacts_cleaned_up_on_persistence_rollback(test_setup, monkeypatch):
-    """Files written to disk are cleaned up if the persistence transaction rolls back."""
+    """Imported PDB artifacts on disk remain preserved if persistence transaction fails."""
     cs: ColabService = test_setup["colab_service"]
     gen_id = test_setup["gen_id"]
     pub_id1 = test_setup["pub_id1"]
@@ -744,8 +744,8 @@ def test_16_disk_artifacts_cleaned_up_on_persistence_rollback(test_setup, monkey
     with pytest.raises(HTTPException):
         cs.import_colab_results(generation_id=gen_id, zip_bytes=zip_bytes)
 
-    # The file written during extraction should have been cleaned up
-    assert not dest_file.exists()
+    # The imported PDB artifact remains preserved on disk
+    assert dest_file.exists()
 
 
 def test_17_deterministic_history_ordering_newest_first(test_setup):

@@ -25,6 +25,9 @@ from backend.persistence.models.generation import (
 )
 from backend.persistence.repositories.candidate_repo import CandidateRepository
 from backend.persistence.repositories.generation_repo import GenerationRepository
+from backend.persistence.repositories.structure_repo import StructurePredictionRepository
+from structure_evaluation.structure_parser import StructureParser
+from pathlib import Path
 
 logger = logging.getLogger("backend.generation_service")
 
@@ -111,7 +114,7 @@ class GenerationService:
                            or if database persistence fails.
         """
         # 1. Verify structure registration
-        if request.structure_id not in structure_service._structures:
+        if not structure_service.get_structure(request.structure_id):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Structure '{request.structure_id}' not found.",
@@ -509,6 +512,54 @@ class GenerationService:
                 occurrence_count=p_meta.get("occurrence_count", len(p_list)),
                 identical_to_target=p_meta.get("identical_to_target", False),
             )
+
+            # Durable prediction recovery for previously persisted or imported predictions
+            try:
+                with session_scope(self._session_factory) as pred_sess:
+                    s_repo = StructurePredictionRepository(pred_sess)
+                    history = s_repo.list_history(cand_model.candidate_id, "esmfold")
+                    for r in history:
+                        if r.status != "completed" or r.predictor_name != "esmfold":
+                            continue
+                        if r.is_mock:
+                            continue
+                        r_meta = r.execution_metadata if isinstance(r.execution_metadata, dict) else {}
+                        if r_meta.get("generation_id") != gen_model.generation_id:
+                            continue
+                        if not r.output_structure_path:
+                            continue
+
+                        # Verify physical PDB existence, non-emptiness, path containment, and parseable sequence concordance
+                        pred_root = Path("results/predicted_structures").resolve()
+                        raw_p = Path(r.output_structure_path)
+                        full_p = raw_p.resolve() if raw_p.is_absolute() else (pred_root / raw_p).resolve()
+                        try:
+                            full_p.relative_to(pred_root)
+                        except ValueError:
+                            continue
+                        if not full_p.is_file() or full_p.stat().st_size == 0:
+                            continue
+
+                        try:
+                            parser = StructureParser()
+                            rec = parser.parse(full_p, candidate_sequence=cand_model.sequence_text)
+                            if not rec.validation_result.structure_valid or rec.validation_result.sequence_concordance != 1.0:
+                                continue
+                            if rec.extracted_sequence != cand_model.sequence_text:
+                                continue
+                        except Exception as parse_err:
+                            logger.warning(f"Structure verification failed for {full_p}: {parse_err}")
+                            continue
+
+                        cand_rec.structure_prediction_status = "completed"
+                        cand_rec.prediction_id = r.prediction_id
+                        cand_rec.predicted_structure_path = r.output_structure_path
+                        cand_rec.structural_metrics.mean_plddt = r.mean_plddt
+                        cand_rec.structural_metrics.is_mock = r.is_mock
+                        break
+            except Exception as pred_err:
+                logger.debug(f"Persistence lookup for prediction of {display_cand_id} failed: {pred_err}")
+
             candidates_with_order.append((cand_order, cand_rec))
 
         candidates_with_order.sort(key=lambda x: x[0])

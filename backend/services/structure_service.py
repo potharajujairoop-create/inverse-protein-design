@@ -1,6 +1,7 @@
 """Service layer for structure intake, validation, caching, and preprocessing."""
 
 import os
+import re
 import uuid
 import logging
 import datetime
@@ -34,9 +35,27 @@ CHUNK_SIZE_BYTES = 1024 * 1024  # 1 MB chunk for streaming read
 class StructureMetadata(BaseModel):
     """Internal metadata representation for an uploaded structure."""
     structure_id: str
-    original_filename: str
+    original_filename: Optional[str] = Field(
+        None,
+        description="Original client upload filename if known; None for structures rehydrated from disk storage."
+    )
     file_path: str
-    upload_timestamp: str
+    upload_timestamp: Optional[str] = Field(
+        None,
+        description="ISO 8601 upload timestamp if known; None for structures rehydrated from disk storage."
+    )
+    disk_storage_filename: Optional[str] = Field(
+        None,
+        description="Basename of the file in server storage (e.g. '{structure_id}.pdb')."
+    )
+    disk_modified_timestamp: Optional[str] = Field(
+        None,
+        description="Filesystem last-modified timestamp (ISO 8601) of the storage file."
+    )
+    rehydrated_from_disk: bool = Field(
+        False,
+        description="True if metadata was reconstructed from on-disk storage rather than an active upload session."
+    )
     available_chains: List[str]
     model_count: int
     total_residues: int
@@ -60,6 +79,83 @@ class StructureService:
         """Clear registered structures and cached results (useful for test isolation)."""
         self._structures.clear()
         self._processed_results.clear()
+
+    def get_structure(self, structure_id: str) -> Optional[StructureMetadata]:
+        """
+        Retrieve structure metadata by ID, lazy-rehydrating from disk if not in memory.
+
+        If the structure is already registered in memory, it is returned immediately.
+        Otherwise, if a valid PDB file exists in the upload directory matching the ID,
+        its metadata is reconstructed, cached in memory, and returned.
+
+        Args:
+            structure_id: Unique structure identifier (e.g. 'struct_77df052e21d7').
+
+        Returns:
+            StructureMetadata if found and valid, or None if not found, malformed, or invalid.
+        """
+        if not structure_id or not isinstance(structure_id, str):
+            return None
+
+        # Check in-memory cache first
+        if structure_id in self._structures:
+            return self._structures[structure_id]
+
+        # Security & path traversal validations
+        if any(c in structure_id for c in ("/", "\\", ":", "\0")) or ".." in structure_id:
+            return None
+        if not re.fullmatch(r"^[A-Za-z0-9_-]+$", structure_id):
+            return None
+
+        try:
+            upload_dir_path = Path(self.upload_dir).resolve()
+            candidate_file = (upload_dir_path / f"{structure_id}.pdb").resolve()
+            if not candidate_file.is_relative_to(upload_dir_path):
+                return None
+            if not candidate_file.is_file():
+                return None
+
+            parser = ProteinPDBParser(quiet=True)
+            structure = parser.parse_file(str(candidate_file), structure_id=structure_id)
+            models = list(structure.get_models())
+            if not models:
+                return None
+
+            model_0 = models[0]
+            available_chains = ChainSelector.get_available_chains(model_0)
+            total_residues = sum(
+                len([res for res in chain.get_residues() if is_protein_residue(res)])
+                for chain in model_0.get_chains()
+            )
+            if total_residues <= 0:
+                return None
+
+            try:
+                mtime = candidate_file.stat().st_mtime
+                disk_mtime = datetime.datetime.fromtimestamp(
+                    mtime, tz=datetime.timezone.utc
+                ).isoformat()
+            except Exception:
+                disk_mtime = None
+
+            meta = StructureMetadata(
+                structure_id=structure_id,
+                original_filename=None,  # Not known from disk; do not invent original client filename
+                file_path=str(candidate_file),
+                upload_timestamp=None,    # Not known from disk; do not invent historical upload timestamp
+                disk_storage_filename=candidate_file.name,
+                disk_modified_timestamp=disk_mtime,
+                rehydrated_from_disk=True,
+                available_chains=available_chains,
+                model_count=len(models),
+                total_residues=total_residues,
+            )
+            self._structures[structure_id] = meta
+            logger.info("Successfully rehydrated structure '%s' from disk: %s", structure_id, candidate_file)
+            return meta
+        except Exception as e:
+            logger.warning("Failed to rehydrate structure '%s' from disk: %s", structure_id, e)
+            return None
 
     async def save_and_parse_upload(self, file: UploadFile) -> StructureUploadResponse:
         """
@@ -201,6 +297,9 @@ class StructureService:
             original_filename=safe_filename,
             file_path=dest_path,
             upload_timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            disk_storage_filename=Path(dest_path).name,
+            disk_modified_timestamp=None,
+            rehydrated_from_disk=False,
             available_chains=available_chains,
             model_count=len(models),
             total_residues=total_residues,
@@ -229,13 +328,13 @@ class StructureService:
         Raises:
             HTTPException: 404 if structure_id not registered.
         """
-        if structure_id not in self._structures:
+        meta = self.get_structure(structure_id)
+        if not meta:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Structure '{structure_id}' not found."
             )
 
-        meta = self._structures[structure_id]
         if not os.path.exists(meta.file_path):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -296,13 +395,13 @@ class StructureService:
         Raises:
             HTTPException: 404 if structure_id not found, 400 if chain or model is invalid.
         """
-        if structure_id not in self._structures:
+        meta = self.get_structure(structure_id)
+        if not meta:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Structure '{structure_id}' not found."
             )
 
-        meta = self._structures[structure_id]
         if not os.path.exists(meta.file_path):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -350,9 +449,10 @@ class StructureService:
         self._processed_results[structure_id] = result
 
         # Return sanitized public representation
+        safe_fn = meta.original_filename or meta.disk_storage_filename or f"{meta.structure_id}.pdb"
         return ProcessedStructureResponse.from_processed_result(
             result=result,
-            safe_filename=meta.original_filename
+            safe_filename=safe_fn
         )
 
     def get_processed_structure(self, structure_id: str) -> ProcessedStructureResponse:
@@ -368,7 +468,8 @@ class StructureService:
         Raises:
             HTTPException: 404 if structure not found or not yet processed.
         """
-        if structure_id not in self._structures:
+        meta = self.get_structure(structure_id)
+        if not meta:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Structure '{structure_id}' not found."
@@ -383,12 +484,12 @@ class StructureService:
                 )
             )
 
-        meta = self._structures[structure_id]
         raw_result = self._processed_results[structure_id]
+        safe_fn = meta.original_filename or meta.disk_storage_filename or f"{meta.structure_id}.pdb"
 
         return ProcessedStructureResponse.from_processed_result(
             result=raw_result,
-            safe_filename=meta.original_filename
+            safe_filename=safe_fn
         )
 
     def get_internal_processed_result(self, structure_id: str) -> ProcessedStructureResult:
@@ -404,7 +505,7 @@ class StructureService:
         Returns:
             Internal ProcessedStructureResult instance.
         """
-        if structure_id not in self._structures:
+        if not self.get_structure(structure_id):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Structure '{structure_id}' not found."

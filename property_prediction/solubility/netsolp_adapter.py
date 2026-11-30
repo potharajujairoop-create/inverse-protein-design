@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import math
+import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from backend.schemas.property import (
@@ -224,6 +225,7 @@ class NetSolPAdapter(BasePropertyPredictor):
 
         self._runner = runner or NetSolPRealRunner(config=self.config)
         self._cached_checkpoint_info: Optional[Tuple[List[str], Dict[str, str]]] = None
+        self._cached_runtime_diagnostics: Optional[Tuple[Optional[str], Optional[str]]] = None
 
     @property
     def predictor_name(self) -> str:
@@ -286,11 +288,40 @@ class NetSolPAdapter(BasePropertyPredictor):
         except Exception:
             return [], {}
 
+    def _get_child_runtime_diagnostics(self) -> Tuple[Optional[str], Optional[str]]:
+        """Retrieves verified child Python and ONNX Runtime versions if available."""
+        if self._cached_runtime_diagnostics is not None:
+            return self._cached_runtime_diagnostics
+
+        if self._runner.is_mock:
+            self._cached_runtime_diagnostics = (None, None)
+            return self._cached_runtime_diagnostics
+
+        if hasattr(self._runner, "probe_runtime_environment"):
+            try:
+                ok, _msg, details = self._runner.probe_runtime_environment()
+                if ok and isinstance(details, dict):
+                    inf_py = details.get("py")
+                    ort_ver = details.get("ort")
+                    self._cached_runtime_diagnostics = (
+                        inf_py if inf_py else None,
+                        ort_ver if ort_ver else None,
+                    )
+                    return self._cached_runtime_diagnostics
+            except Exception:
+                pass
+
+        self._cached_runtime_diagnostics = (None, None)
+        return self._cached_runtime_diagnostics
+
     def _build_provenance_dict(
         self, sequence: str, extra_metadata: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """Constructs an immutable per-result provenance dictionary."""
         filenames, hashes = self._get_checkpoint_info()
+        inf_py, ort_ver = self._get_child_runtime_diagnostics()
+        host_py = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+
         prov = NetSolPProvenance.create(
             sequence=sequence,
             predictor_name=self.predictor_name,
@@ -299,6 +330,9 @@ class NetSolPAdapter(BasePropertyPredictor):
             checkpoint_filenames=filenames,
             checkpoint_sha256=hashes,
             execution_device=self.config.device,
+            host_python_version=host_py,
+            inference_python_version=inf_py,
+            onnxruntime_version=ort_ver,
             runner_version="1.0.0",
             runner_type=self._runner.runner_type,
             upstream_revision="tvinet/NetSolP-1.0@PredictionServer",
@@ -516,6 +550,9 @@ class NetSolPAdapter(BasePropertyPredictor):
         clean_seq = sequence.strip() if isinstance(sequence, str) else ""
 
         filenames, hashes = self._get_checkpoint_info()
+        inf_py, ort_ver = self._get_child_runtime_diagnostics()
+        host_py = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+
         extra_meta = dict(score_res.provenance or {})
         if score_res.status == "failed":
             extra_meta.setdefault("status", "failed")
@@ -530,6 +567,9 @@ class NetSolPAdapter(BasePropertyPredictor):
             checkpoint_filenames=filenames,
             checkpoint_sha256=hashes,
             execution_device=self.config.device,
+            host_python_version=host_py,
+            inference_python_version=inf_py,
+            onnxruntime_version=ort_ver,
             runner_version="1.0.0",
             runner_type=self._runner.runner_type,
             upstream_revision="tvinet/NetSolP-1.0@PredictionServer",
@@ -550,6 +590,8 @@ class NetSolPAdapter(BasePropertyPredictor):
         """Evaluates a batch of sequences and returns a list of enriched NetSolPResults."""
         score_results = self.predict_batch(sequences)
         filenames, hashes = self._get_checkpoint_info()
+        inf_py, ort_ver = self._get_child_runtime_diagnostics()
+        host_py = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
 
         enriched: List[NetSolPResult] = []
         for seq, score_res in zip(sequences, score_results):
@@ -568,6 +610,9 @@ class NetSolPAdapter(BasePropertyPredictor):
                 checkpoint_filenames=filenames,
                 checkpoint_sha256=hashes,
                 execution_device=self.config.device,
+                host_python_version=host_py,
+                inference_python_version=inf_py,
+                onnxruntime_version=ort_ver,
                 runner_version="1.0.0",
                 runner_type=self._runner.runner_type,
                 upstream_revision="tvinet/NetSolP-1.0@PredictionServer",

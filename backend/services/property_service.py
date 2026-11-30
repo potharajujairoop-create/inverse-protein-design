@@ -236,11 +236,13 @@ class PropertyService:
     @staticmethod
     def _score_result_from_model(model: PropertyPredictionModel) -> PropertyScoreResult:
         """Converts a persisted PropertyPredictionModel entity into a typed PropertyScoreResult schema."""
-        iso_time = (
-            model.completed_at.isoformat()
-            if model.completed_at
-            else (model.created_at.isoformat() if model.created_at else datetime.now(timezone.utc).isoformat())
-        )
+        raw_dt = model.completed_at or model.created_at
+        if raw_dt is not None:
+            if raw_dt.tzinfo is None:
+                raw_dt = raw_dt.replace(tzinfo=timezone.utc)
+            iso_time = raw_dt.isoformat()
+        else:
+            iso_time = datetime.now(timezone.utc).isoformat()
         default_interp = (
             "Predicted protein melting temperature (Tm) in °C."
             if model.prediction_type in ("thermostability", "melting_temperature")

@@ -86,3 +86,16 @@ htmlcov/
 # Logs and outputs
 logs/
 *.log
+
+# Local databases and backups - never commit production data
+data/
+*.db
+*.db-journal
+
+# Generated scientific exports and local prediction results
+exports/
+results/
+
+# Temporary debugging and inspection artifacts
+scratch_*.json
+scripts/verify_pareto.py

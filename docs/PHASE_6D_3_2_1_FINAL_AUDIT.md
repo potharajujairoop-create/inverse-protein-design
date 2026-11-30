@@ -1,0 +1,173 @@
+# PHASE 6D.3.2.1 — COMMON PREDICTION FRAMEWORK FINAL SAFETY AND REGRESSION AUDIT
+
+## 1. Executive Summary
+
+This is a strictly **READ-ONLY** audit of Phase 6D.3.2 (Common Structure Prediction Framework).
+No source code, tests, dependencies, or checkpoints were modified, installed, or deleted.
+Phase 6D.3.3 (External Structure Import Adapter) has **not** been started.
+RaSP remains permanently excluded.
+
+### Summary of Audit Findings:
+1. **Full Repository Test Suite Verification**:
+   - `.\.venv\Scripts\python.exe -m pytest -q` was executed and completed with **Exit Code 0** (`567 passed, 708 warnings in 190.02s`).
+   - The initial exit code 1 in Phase 6D.3.2 log was traced to a single pre-existing stochastic test in DGIF (`test_solubility_strict_vs_corrected_demonstrably_distinct`), which occasionally draws random weights within `abs_tol=1e-2`. Zero failures were introduced by Phase 6D.3.2.
+2. **Mock Contamination Safeguards**:
+   - `MockStructurePredictor` explicitly sets `is_mock=True` on capabilities and result models, and embeds standard `REMARK 999 SYNTHETIC TEST FIXTURE` headers.
+   - `assert_not_mock(result)` correctly detects and raises `MockContaminationError` for mock outputs.
+   - **Enforcement Gap Identified**: `assert_not_mock` is currently a standalone helper. While `StructuralComparisonResult` logs `target_is_mock` and `candidate_is_mock`, `StructuralComparator.compare()` does not autonomously abort if a mock structure is supplied. Full end-to-end enforcement must be integrated at the upcoming `StructurePredictionManager` and candidate evaluation boundaries.
+3. **Mock Confidence**:
+   - Mock B-factors are marked with `confidence_provenance="unverified"` and `confidence_method="synthetic_mock_formula"`.
+   - Verified that Phase 6D.1 `StructureParser` ignores B-factors when `confidence_provenance="unverified"`, preventing mock confidence from leaking into real metrics.
+4. **Prediction Status & Lifecycle Transitions**:
+   - `StructurePredictionResult` validates field consistency (e.g., status `"completed"` strictly requires non-null structure paths and formats; status `"failed"` requires errors).
+   - Dynamic lifecycle transitions (e.g., `pending -> running -> completed`) are model-level static states rather than an active state machine; full transition enforcement belongs to the `StructurePredictionManager` (Phase 6D.3.4).
+5. **Model Immutability**:
+   - All Pydantic models in `structure_prediction/models.py` strictly enforce `ConfigDict(frozen=True, extra="forbid")`.
+
+---
+
+## 2. Git Safety Verification
+
+- **Branch**: `feature/esmif1-adapter`
+- **HEAD Commit**: `552906c79677f0c5f7134175285358289919dc95`
+- **Cached (Staged)**: 0 files staged (`git diff --cached` is completely empty).
+- **Working Tree Integrity**: All pre-existing modified files (`ARCHITECTURE.md`, `README.md`, generator adapters, `sequence_validation/__init__.py`, `structure_evaluation/__init__.py`, `structure_prediction/__init__.py`) and untracked files are preserved intact.
+- **Commit / Push Status**: **Zero commits and zero pushes performed.**
+
+---
+
+## 3. Full Repository Test Verification
+
+### 3.1 Test Execution Details
+- **Command**: `.\.venv\Scripts\python.exe -m pytest -q`
+- **Exit Code**: **0**
+- **Passed Count**: **567**
+- **Failed Count**: **0**
+- **Skipped Count**: **0**
+- **Warnings**: **708 warnings** (deprecation warnings from external packages `torch.jit._script`, `torch_geometric.inspector`, `biotite.structure.io.pdbx.convert`)
+- **Execution Duration**: **190.02 seconds** (3 minutes 10 seconds)
+
+### 3.2 Root-Cause Analysis of Initial Full Suite Failure
+During Phase 6D.3.2, task `task-7460` exited with code 1 due to:
+```
+FAILED tests/dgif_guided_generation/test_guidance_objective.py::test_solubility_strict_vs_corrected_demonstrably_distinct
+E assert not math.isclose(val_strict, val_corr, abs_tol=1e-2)
+E where True = <built-in function isclose>(0.5716969966888428, 0.5647717714309692, abs_tol=0.01)
+```
+- **Finding**: This test resides in DGIF (Phase 4A) and generates unseeded random hidden vectors via `torch.randn((1, 512), requires_grad=True)`. On rare random draws (probability $\sim 1\%$), the numerical outputs of strict and corrected solubility discriminators happen to differ by less than $0.01$, triggering a transient assertion failure.
+- **Independence**: This behavior is completely unrelated to `structure_prediction/` or `structure_evaluation/`. Running the test individually or in the subsequent full suite run (`task-7515`) passed without error.
+- **Zero Phase 6D.3.2 Regressions**: 0 failures were introduced by Phase 6D.3.2.
+
+---
+
+## 4. Mock Contamination Audit
+
+### 4.1 Implemented Isolation Mechanisms
+1. **Capabilities Declaration**: `MockStructurePredictor.get_capabilities()` explicitly returns `is_mock=True`.
+2. **Result Provenance**: `MockStructurePredictor.predict()` returns `StructurePredictionResult` with `is_mock=True` and `warnings=["SYNTHETIC TEST FIXTURE: Output generated by MockStructurePredictor."]`.
+3. **PDB File Formatting**:
+   Synthetic PDB files generated by the mock predictor embed explicit REMARK 999 headers:
+   ```pdb
+   REMARK 999 ================================================================
+   REMARK 999 SYNTHETIC TEST FIXTURE - MOCK STRUCTURE
+   REMARK 999 THIS IS NOT A REAL PREDICTION. NEVER USE IN SCIENTIFIC RANKING.
+   REMARK 999 ================================================================
+   ```
+4. **Standalone Assertion Helper**:
+   `assert_not_mock(result: StructurePredictionResult)` raises `MockContaminationError` if `result.is_mock` is True.
+
+### 4.2 Identified Enforcement Boundary Gaps
+1. **Structural Comparison Bypass**:
+   `StructuralComparator.compare()` takes `StructureRecord` instances and records `target_is_mock` and `candidate_is_mock` in `StructuralComparisonResult`. However, it does not raise `MockContaminationError` or prevent superposition. A caller can pass a mock structure into `compare()` without triggering an exception.
+2. **Parser Propagation**:
+   When parsing a PDB file via `StructureParser.parse(file_path)`, the parser defaults to `is_mock=False` unless the caller explicitly passes `is_mock=True`. It does not inspect the PDB text for `REMARK 999 SYNTHETIC TEST FIXTURE`.
+3. **Silent Fallback Prevention**:
+   Currently, adapters are invoked directly. Since no fallback logic exists, a failed real predictor cannot silently substitute mock output.
+
+### 4.3 Proposed Minimal Safe Correction (For Phase 6D.3.4 / 6D.3.5)
+- In `StructureParser.parse()`, check for the presence of `REMARK 999 SYNTHETIC TEST FIXTURE` in the raw file text and automatically set `metadata.is_mock = True` if detected.
+- In `StructuralComparator.compare()`, add a parameter `strict_scientific_mode: bool = True` (or default check) that invokes `assert_not_mock` on records, raising `MockContaminationError` if `target_is_mock` or `candidate_is_mock` is True unless explicitly running in a test mode.
+
+---
+
+## 5. Mock Confidence Audit
+
+### 5.1 B-Factor Generation
+- In `MockStructurePredictor._generate_synthetic_pdb_lines()`, mock B-factor values are generated using a deterministic pseudo-random formula:
+  $$\text{plddt} = 75.0 + (\operatorname{SHA256}(\text{seed}, \text{idx}, \text{aa}) \pmod{2000}) / 100.0$$
+- Values range strictly between $75.00$ and $95.00$.
+
+### 5.2 Confidence Metadata Provenance
+- `ConfidenceMetadata` returned by `MockStructurePredictor`:
+  - `confidence_method = "synthetic_mock_formula"`
+  - `confidence_provenance = "unverified"`
+  - `confidence_warnings = ["Synthetic mock confidence values generated for testing only. Not scientifically valid."]`
+- **Leak Prevention Verified**: In Phase 6D.1 `StructureParser`, lines 503–507:
+  ```python
+  if provenance in ("adapter_verified", "user_declared"):
+      valid_plddts = [p for p in plddt_values if p is not None]
+      if valid_plddts:
+          mean_plddt = round(float(np.mean(valid_plddts)), 2)
+  ```
+  Because mock outputs carry `provenance="unverified"`, `StructureParser` sets `mean_plddt = None` and `plddt_per_residue = None`, strictly preventing synthetic B-factors from being parsed as verified scientific pLDDT.
+
+---
+
+## 6. Prediction Status and Lifecycle Audit
+
+### 6.1 Status Enums and Invariants
+- `PredictionStatus = Literal["pending", "running", "completed", "failed", "cancelled"]`
+- In `StructurePredictionResult.validate_status_and_outputs()`:
+  - If `prediction_status == "completed"`: Enforces that `output_structure_path` is not None and `output_structure_format` is not None.
+  - If `prediction_status == "failed"`: Enforces that `errors` or `warnings` is non-empty.
+
+### 6.2 Distinction: Static Model vs. Dynamic Lifecycle Transitions
+- **Static Model Invariant**: `StructurePredictionResult` is a frozen snapshot model. Once instantiated, its fields cannot be modified.
+- **Dynamic Transition Status**: There is currently no active job scheduler or transition engine enforcing the valid graph (`pending -> running -> completed/failed/cancelled`). This dynamic lifecycle engine is scheduled for Phase 6D.3.4 (Structure Prediction Manager).
+- **Filesystem Existence**: `StructurePredictionResult` validates that `output_structure_path` is provided, but does not check filesystem existence at instantiation time (e.g., in case of remote paths or deferred writes).
+
+---
+
+## 7. Model Immutability and Hash Audit
+
+| Model | Frozen? | Extra Forbidden? | Validation Rules |
+|:---|:---:|:---:|:---|
+| **`StructurePredictionRequest`** | Yes (`frozen=True`) | Yes (`extra="forbid"`) | Rejects empty ID/sequence, internal whitespace, non-canonical amino acids; verifies `sequence_sha256 == sha256(sequence)`. |
+| **`ConfidenceMetadata`** | Yes (`frozen=True`) | Yes (`extra="forbid"`) | Enforces pLDDT $\in [0.0, 100.0]$ and mean pLDDT $\in [0.0, 100.0]$; explicit provenance categories. |
+| **`StructurePredictionResult`** | Yes (`frozen=True`) | Yes (`extra="forbid"`) | Enforces completed output non-null; enforces failed error non-empty; explicit `is_mock` flag. |
+| **`StructurePredictorCapabilities`** | Yes (`frozen=True`) | Yes (`extra="forbid"`) | Structured capabilities, hardware requirements, format enums. |
+
+All data models strictly adhere to Pydantic v2 immutability standards and reject unauthorized attribute mutations.
+
+---
+
+## 8. Test Coverage Audit
+
+| Tested Behavior | Dedicated Test Function | Test File | Verified Status |
+|:---|:---|:---|:---:|
+| **Invalid sequence rejection** | `test_request_sequence_validation_rejects_internal_whitespace_and_invalid_chars` | `test_models.py` | **Verified** |
+| **Hash mismatch rejection** | `test_request_hash_mismatch_raises` | `test_models.py` | **Verified** |
+| **Mock predictor determinism** | `test_mock_predictor_predict_deterministic` | `test_mock_predictor.py` | **Verified** |
+| **Mock seed differentiation** | `test_mock_predictor_different_seeds_produce_different_plddt` | `test_mock_predictor.py` | **Verified** |
+| **Mock contamination rejection** | `test_assert_not_mock_detects_and_rejects_mock_results` | `test_scientific_safeguards.py` | **Verified** |
+| **Genuine result acceptance** | `test_assert_not_mock_accepts_genuine_results` | `test_scientific_safeguards.py` | **Verified** |
+| **Sequence byte-level immutability** | `test_sequence_integrity_never_mutated_or_truncated` | `test_scientific_safeguards.py` | **Verified** |
+| **Status consistency validation** | `test_result_status_validation` | `test_models.py` | **Verified** |
+| **Confidence range validation** | `test_confidence_metadata_validation` | `test_models.py` | **Verified** |
+| **Predictor availability handling** | `test_adapter_validate_request_unavailable_raises`, `test_mock_predictor_availability_toggle` | `test_base_adapter.py`, `test_mock_predictor.py` | **Verified** |
+| **Sequence length limits** | `test_adapter_validate_request_exceeds_max_length_raises` | `test_base_adapter.py` | **Verified** |
+| **Output structure validation** | `test_mock_structure_parses_with_phase_6d1_structure_parser` | `test_mock_predictor.py` | **Verified** |
+
+### Test Scope Distinction:
+- All 12 claimed behaviors above have real, executing, and passing test functions in `tests/structure_prediction/`.
+- Temporal state-machine transitions (e.g. tracking job execution over time) are correctly not claimed or tested because the active manager has not yet been built.
+
+---
+
+## 9. Final Git State
+
+- **Branch**: `feature/esmif1-adapter`
+- **HEAD Commit**: `552906c79677f0c5f7134175285358289919dc95`
+- **Cached (Staged)**: 0 files staged (`git diff --cached` is empty).
+- **Working Tree**: All pre-existing work is strictly preserved.
+- **Phase 6D.3.3 Status**: **Not started.** Ready for authorization.

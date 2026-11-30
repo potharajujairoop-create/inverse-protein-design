@@ -55,14 +55,26 @@ UBIQUITIN = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTL
 OVERSIZED_1023 = "A" * 1023
 INVALID_CHARS = "ACDEFGHIKLMNPQRSTVWXZ123"
 
-# Real external asset paths for integration tests
-REAL_PYTHON = r"D:\NetSolP-CPU-ENV\Scripts\python.exe"
-REAL_SOURCE = r"D:\NetSolP-Official-Source\PredictionServer"
-REAL_CHECKPOINTS = r"D:\NetSolP-Checkpoints"
+# Real external asset paths for integration tests (dedicated Python 3.11 environment)
+REAL_PYTHON = os.environ.get(ENV_NETSOLP_PYTHON, r"D:\NetSolP-ENV-py311\Scripts\python.exe")
+REAL_SOURCE = os.environ.get(ENV_NETSOLP_SOURCE_DIR, r"D:\NetSolP-Official-Source\PredictionServer")
+REAL_CHECKPOINTS = os.environ.get(ENV_NETSOLP_CHECKPOINT_DIR, r"D:\NetSolP-Checkpoints")
+
+REAL_PYTHON_EXISTS = Path(REAL_PYTHON).is_file()
+REAL_SOURCE_EXISTS = Path(REAL_SOURCE).is_dir()
+REAL_CHECKPOINTS_EXIST = Path(REAL_CHECKPOINTS).is_dir()
+
 REAL_ENV_EXISTS = (
-    Path(REAL_PYTHON).is_file()
-    and Path(REAL_SOURCE).is_dir()
-    and Path(REAL_CHECKPOINTS).is_dir()
+    REAL_PYTHON_EXISTS
+    and REAL_SOURCE_EXISTS
+    and REAL_CHECKPOINTS_EXIST
+)
+
+REAL_ENV_SKIP_REASON = (
+    "Requires isolated NetSolP CPU environment with dedicated Python 3.11 runtime "
+    f"(python_exists={REAL_PYTHON_EXISTS} [{REAL_PYTHON}], "
+    f"source_exists={REAL_SOURCE_EXISTS} [{REAL_SOURCE}], "
+    f"checkpoints_exist={REAL_CHECKPOINTS_EXIST} [{REAL_CHECKPOINTS}])"
 )
 
 
@@ -456,7 +468,8 @@ def real_config() -> NetSolPConfig:
     )
 
 
-@pytest.mark.skipif(not REAL_ENV_EXISTS, reason="Requires isolated NetSolP CPU environment")
+@pytest.mark.netsolp_inference
+@pytest.mark.skipif(not REAL_ENV_EXISTS, reason=REAL_ENV_SKIP_REASON)
 class TestGenuineNetSolPCPUIntegration:
     """End-to-end integration test against the verified isolated CPU environment."""
 

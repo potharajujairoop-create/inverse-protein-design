@@ -330,6 +330,10 @@ class TmProtBatchImporter:
                 is_computational=True,
                 is_experimental=False,
                 predicted_at=rec.predicted_at,
+                provenance={
+                    **rec.model_dump(),
+                    "predictor_name": rec.model_name,
+                },
             )
         return results
 

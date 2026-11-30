@@ -1,0 +1,44 @@
+{
+  "api_version": "1.0",
+  "batch_id": "batch-export-20261110-180000-sample1",
+  "created_at": "2026-11-10T18:00:00Z",
+  "predictor_requested": "esmfold",
+  "predictor_version": "1.0.0",
+  "checkpoint_version": "esmfold_3B_v1",
+  "candidate_count": 2,
+  "unique_sequence_count": 1,
+  "target_ids": [
+    "1L2Y"
+  ],
+  "candidates": [
+    {
+      "target_id": "1L2Y",
+      "candidate_id": "cand_sample_01",
+      "sequence_sha256": "19cebf82a32ebcf0783f57cbb6fcc40d006098dfebed5a1b449ee106ff6d0c30",
+      "sequence_length": 20,
+      "parameters": {
+        "output_format": "pdb"
+      },
+      "requested_output_format": "pdb",
+      "expected_cache_key": "c8f9b20bfa51a2cf93d014eb0dc0b708b2dc5f0a7e04044a861d8b9e6e16f312"
+    },
+    {
+      "target_id": "1L2Y",
+      "candidate_id": "cand_sample_02",
+      "sequence_sha256": "19cebf82a32ebcf0783f57cbb6fcc40d006098dfebed5a1b449ee106ff6d0c30",
+      "sequence_length": 20,
+      "parameters": {
+        "output_format": "pdb"
+      },
+      "requested_output_format": "pdb",
+      "expected_cache_key": "c8f9b20bfa51a2cf93d014eb0dc0b708b2dc5f0a7e04044a861d8b9e6e16f312"
+    }
+  ],
+  "unique_sequences": [
+    {
+      "sequence_sha256": "19cebf82a32ebcf0783f57cbb6fcc40d006098dfebed5a1b449ee106ff6d0c30",
+      "sequence": "NLYIQWLKDGGPSSGRPPPS",
+      "length": 20
+    }
+  ]
+}

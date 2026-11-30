@@ -1,0 +1,83 @@
+{
+  "unloaded_error_handling": "PASSED",
+  "initialization": {
+    "load_time_seconds": 3.908,
+    "ram_before_mb": 230.9,
+    "ram_after_mb": 1243.7,
+    "ram_delta_mb": 1012.8
+  },
+  "sequence_benchmarks": {
+    "len_20 (1L2Y native)": {
+      "length": 20,
+      "mean_latency_ms": 623.09,
+      "predicted_sse": "CCCCCHCCCCCCCCCCCCCC",
+      "helix_pct": 5.0,
+      "strand_pct": 0.0,
+      "coil_pct": 95.0,
+      "mean_confidence": 7.8
+    },
+    "len_50 (Designed helical)": {
+      "length": 50,
+      "mean_latency_ms": 1431.49,
+      "predicted_sse": "CHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHCC",
+      "helix_pct": 94.0,
+      "strand_pct": 0.0,
+      "coil_pct": 6.0,
+      "mean_confidence": 7.14
+    },
+    "len_100 (Designed mixed)": {
+      "length": 100,
+      "mean_latency_ms": 2796.7,
+      "predicted_sse": "CCCCHHCCCCCCCCCCCCCCHHHHHHHHCCCCCCCCCCCCHHHHHHHHCCCCCCCCCCCCHHHHHHHHCCCCCCCCCCCCHHHHHHHHCCCCCCCCCCCC",
+      "helix_pct": 34.0,
+      "strand_pct": 0.0,
+      "coil_pct": 66.0,
+      "mean_confidence": 7.65
+    },
+    "len_200 (Long candidate)": {
+      "length": 200,
+      "mean_latency_ms": 5466.19,
+      "predicted_sse": "CHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHCC",
+      "helix_pct": 98.5,
+      "strand_pct": 0.0,
+      "coil_pct": 1.5,
+      "mean_confidence": 7.78
+    }
+  },
+  "batch_benchmark": {
+    "candidate_count": 5,
+    "total_elapsed_ms": 3249.58,
+    "per_sequence_ms": 649.92,
+    "mean_batch_confidence": 7.8
+  },
+  "psea_comparison": {
+    "target_sse": "CHHHHHHHHCCCCCCCCCCC",
+    "candidate_sse": "CCCCCHCCCCCCCCCCCCCC",
+    "q3_target_agreement": 65.0,
+    "comparable_residues": 20,
+    "unresolved_residues": 0,
+    "confusion_matrix": {
+      "C": {
+        "C": 12,
+        "H": 0,
+        "E": 0
+      },
+      "H": {
+        "C": 7,
+        "H": 1,
+        "E": 0
+      },
+      "E": {
+        "C": 0,
+        "H": 0,
+        "E": 0
+      }
+    },
+    "class_f1": {
+      "C": 0.7742,
+      "H": 0.2222,
+      "E": 0.0
+    }
+  },
+  "defensive_tests": "ALL_PASSED"
+}

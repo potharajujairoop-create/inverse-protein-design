@@ -38,6 +38,10 @@ from structure_prediction.models import (
     StructurePredictorCapabilities,
 )
 from structure_prediction.pae_mapping import map_pae_to_residues
+from structure_prediction.plddt_scaling import (
+    validate_canonical_plddt_b_factors,
+    validate_scale_metadata,
+)
 
 
 def validate_pae_matrix_file(
@@ -497,6 +501,8 @@ class ExternalStructureImportAdapter(BaseStructurePredictionAdapter):
         pae_indexing_convention: Optional[PAEIndexingConvention] = None,
         declared_predictor_name: Optional[str] = None,
         declared_checkpoint_version: Optional[str] = None,
+        plddt_scale: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
         is_mock: bool = False,
     ) -> StructurePredictionResult:
         """
@@ -515,6 +521,8 @@ class ExternalStructureImportAdapter(BaseStructurePredictionAdapter):
                 "pae_indexing_convention": pae_indexing_convention,
                 "declared_predictor_name": declared_predictor_name,
                 "declared_checkpoint_version": declared_checkpoint_version,
+                "plddt_scale": plddt_scale,
+                "metadata": metadata,
                 "is_mock": is_mock,
             },
         )
@@ -732,28 +740,68 @@ class ExternalStructureImportAdapter(BaseStructurePredictionAdapter):
         plddt_values = None
         mean_plddt = None
 
+        # External predictions must remain user_declared or unverified; they cannot acquire adapter_verified
+        if confidence_provenance == "adapter_verified":
+            confidence_warnings.append(
+                "External structure import cannot establish 'adapter_verified' provenance without direct runtime adapter execution; quarantined to 'user_declared'."
+            )
+            confidence_provenance = "user_declared"
+
         if confidence_provenance == "user_declared":
-            if selected_record.mean_plddt is not None:
-                confidence_source = "b_factor"
-                confidence_available = True
-                mean_plddt = selected_record.mean_plddt
-                plddt_values = [p for p in selected_record.plddt_per_residue] if selected_record.plddt_per_residue else None
-                confidence_warnings.append(
-                    "Confidence extracted based strictly on unverified user declaration of B-factor pLDDT."
+            prov_meta = params.get("metadata") or params.get("confidence_metadata")
+            meta_ok = True
+            if prov_meta is not None:
+                if not isinstance(prov_meta, dict):
+                    meta_ok = False
+                    confidence_warnings.append("Confidence metadata must be a dictionary.")
+                else:
+                    meta_valid, meta_err = validate_scale_metadata(prov_meta, require_provenance=True)
+                    if not meta_valid:
+                        meta_ok = False
+                        confidence_warnings.append(f"Confidence metadata contract validation failed: {meta_err}")
+                    else:
+                        # Verify PDB hash and sequence hash if supplied in metadata
+                        file_sha = hashlib.sha256(struct_path.read_bytes()).hexdigest()
+                        meta_pdb_sha = prov_meta.get("pdb_sha256")
+                        if meta_pdb_sha and meta_pdb_sha.lower() != file_sha.lower():
+                            meta_ok = False
+                            confidence_warnings.append(
+                                f"PDB file SHA-256 mismatch against metadata (expected {meta_pdb_sha}, calculated {file_sha})."
+                            )
+                        meta_seq_sha = prov_meta.get("sequence_sha256")
+                        expected_seq_sha = request.sequence_sha256 or hashlib.sha256(request.input_sequence.encode("utf-8")).hexdigest()
+                        if meta_seq_sha and meta_seq_sha.lower() != expected_seq_sha.lower():
+                            meta_ok = False
+                            confidence_warnings.append(
+                                f"Sequence SHA-256 mismatch against metadata (expected {meta_seq_sha}, calculated {expected_seq_sha})."
+                            )
+
+            if not meta_ok:
+                confidence_warnings.append("Confidence extraction rejected due to invalid, incomplete, or contradictory metadata.")
+            elif selected_record.mean_plddt is not None:
+                # Validate scale provenance across extracted B-factors
+                valid_bfs = [p for p in selected_record.plddt_per_residue if p is not None] if selected_record.plddt_per_residue else []
+                declared_scale = params.get("plddt_scale") or (prov_meta.get("plddt_scale") if isinstance(prov_meta, dict) else None)
+                scale_ok, scale_err = validate_canonical_plddt_b_factors(
+                    valid_bfs,
+                    declared_scale=declared_scale,
+                    provenance_metadata=prov_meta if isinstance(prov_meta, dict) else None,
                 )
+                if not scale_ok:
+                    confidence_warnings.append(
+                        f"Confidence extraction rejected by scale validator: {scale_err}"
+                    )
+                else:
+                    confidence_source = "b_factor"
+                    confidence_available = True
+                    mean_plddt = selected_record.mean_plddt
+                    plddt_values = [p for p in selected_record.plddt_per_residue] if selected_record.plddt_per_residue else None
+                    confidence_warnings.append(
+                        "Confidence extracted based strictly on unverified user declaration of B-factor pLDDT."
+                    )
             else:
                 confidence_warnings.append(
                     "User-declared confidence was requested, but no valid B-factor pLDDT values in [0, 100] were present."
-                )
-        elif confidence_provenance == "adapter_verified":
-            if selected_record.mean_plddt is not None:
-                confidence_source = "b_factor"
-                confidence_available = True
-                mean_plddt = selected_record.mean_plddt
-                plddt_values = [p for p in selected_record.plddt_per_residue] if selected_record.plddt_per_residue else None
-            else:
-                confidence_warnings.append(
-                    "Adapter verification was requested, but no valid B-factor pLDDT values in [0, 100] were present."
                 )
         else:  # "unverified"
             confidence_warnings.append(

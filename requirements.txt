@@ -1,3 +1,4 @@
 # Core Persistence Dependencies (Stage 2B Milestone 1B)
 sqlalchemy>=2.0.35,<3.0.0
 alembic>=1.13.0,<2.0.0
+python-dotenv>=1.0.0

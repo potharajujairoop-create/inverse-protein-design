@@ -29,6 +29,10 @@ from structure_prediction.external_import import (
     create_default_pairwise_aligner,
     validate_pae_matrix_file,
 )
+from structure_prediction.plddt_scaling import (
+    validate_canonical_plddt_b_factors,
+    validate_scale_metadata,
+)
 from structure_prediction.models import (
     ConfidenceMetadata,
     ConfidenceProvenance,
@@ -390,6 +394,22 @@ class StructurePredictionBatchImporter:
         plddt_vals = conf_data.get("plddt_values")
         mean_plddt = conf_data.get("mean_plddt")
         plddt_source: ConfidenceSource = conf_data.get("plddt_source", "direct_output" if plddt_vals else "none")
+
+        if plddt_vals:
+            # Enforce canonical pLDDT scale and provenance metadata validation
+            scale_ok, scale_err = validate_canonical_plddt_b_factors(
+                b_factors=plddt_vals,
+                declared_scale=conf_data.get("plddt_scale"),
+                provenance_metadata=conf_data,
+            )
+            if not scale_ok:
+                return BatchImportItemResult(
+                    candidate_id=cand_id,
+                    target_id=target_id,
+                    sequence_sha256=cand_seq_sha,
+                    status="failed",
+                    error_message=f"pLDDT scale validation failed: {scale_err}",
+                )
 
         if plddt_vals and mean_plddt is None:
             mean_plddt = float(np.mean(plddt_vals))

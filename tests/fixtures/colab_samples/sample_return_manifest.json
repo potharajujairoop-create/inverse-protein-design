@@ -1,0 +1,48 @@
+{
+  "batch_id": "batch-export-20261110-180000-sample1",
+  "predictor_name": "esmfold",
+  "predictor_version": "esm-2.0.0",
+  "checkpoint_version": "esmfold_v1",
+  "candidates": [
+    {
+      "candidate_id": "cand_sample_01",
+      "target_id": "1L2Y",
+      "sequence": "NLYIQWLKDGGPSSGRPPPS",
+      "sequence_sha256": "19cebf82a32ebcf0783f57cbb6fcc40d006098dfebed5a1b449ee106ff6d0c30",
+      "structure_file": "cand_sample_01.pdb",
+      "parameters": {
+        "output_format": "pdb"
+      },
+      "confidence": {
+        "plddt_source": "direct_output",
+        "mean_plddt": 88.5,
+        "confidence_provenance": "user_declared",
+        "confidence_method": "esmfold_ca_b_factor",
+        "warnings": [
+          "Predicted using ESMFold in mentor Colab GPU session.",
+          "pLDDT values extracted directly from CA atom B-factors in generated PDB."
+        ]
+      }
+    },
+    {
+      "candidate_id": "cand_sample_02",
+      "target_id": "1L2Y",
+      "sequence": "NLYIQWLKDGGPSSGRPPPS",
+      "sequence_sha256": "19cebf82a32ebcf0783f57cbb6fcc40d006098dfebed5a1b449ee106ff6d0c30",
+      "structure_file": "cand_sample_02.pdb",
+      "parameters": {
+        "output_format": "pdb"
+      },
+      "confidence": {
+        "plddt_source": "direct_output",
+        "mean_plddt": 88.5,
+        "confidence_provenance": "user_declared",
+        "confidence_method": "esmfold_ca_b_factor",
+        "warnings": [
+          "Predicted using ESMFold in mentor Colab GPU session.",
+          "pLDDT values extracted directly from CA atom B-factors in generated PDB."
+        ]
+      }
+    }
+  ]
+}

@@ -9,6 +9,15 @@ from backend.persistence.models.generation import (
 from backend.persistence.models.property import PropertyPredictionModel
 from backend.persistence.models.structure import StructurePredictionModel
 from backend.persistence.models.structural_evaluation import StructuralEvaluationModel
+from backend.persistence.models.ranking import (
+    RankingRunModel,
+    CandidateRankingResultModel,
+)
+from backend.persistence.models.structural_provenance import (
+    StructuralBatchArchiveModel,
+    StructuralCandidateVerificationModel,
+    StructuralBatchArchiveHistoryModel,
+)
 
 __all__ = [
     "Base",
@@ -18,4 +27,9 @@ __all__ = [
     "PropertyPredictionModel",
     "StructurePredictionModel",
     "StructuralEvaluationModel",
+    "RankingRunModel",
+    "CandidateRankingResultModel",
+    "StructuralBatchArchiveModel",
+    "StructuralCandidateVerificationModel",
+    "StructuralBatchArchiveHistoryModel",
 ]

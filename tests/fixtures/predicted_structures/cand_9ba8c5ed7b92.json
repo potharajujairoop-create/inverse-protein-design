@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "fixture_type": "predicted_structure_positive_control",
+  "candidate_id": "cand_9ba8c5ed7b92",
+  "candidate_id_canonical": "cand_9ba8c5ed7b92e86beca91cd0c5d155cb1729378df5a498c60c67b00da780f0c4",
+  "amino_acid_sequence": "KRLKNLLPSDIDKGESSVKG",
+  "sequence_length": 20,
+  "original_generation_directory": "results/predicted_structures/gen_ca128c69481c",
+  "original_pdb_file": "results/predicted_structures/gen_ca128c69481c/cand_9ba8c5ed7b92.pdb",
+  "original_pdb_sha256": "fe4a458aabc92d5298df00b2bb2198bc54704bd525cb6f2ec22e12e6b4183686",
+  "fixture_pdb_file": "tests/fixtures/predicted_structures/cand_9ba8c5ed7b92.pdb",
+  "fixture_pdb_sha256": "fe4a458aabc92d5298df00b2bb2198bc54704bd525cb6f2ec22e12e6b4183686",
+  "target_backbone_reference": "sample_data/1L2Y.pdb",
+  "target_backbone_id": "1L2Y",
+  "target_backbone_chain": "A",
+  "sequence_generator": {
+    "model_name": "proteinsolver",
+    "sampling_strategy": "multinomial_stochastic",
+    "temperature": 1.0,
+    "provenance_doc": "docs/PHASE_3A_3_CHECKPOINT_RETRIEVAL_AND_REAL_CPU_INFERENCE.md"
+  },
+  "structure_predictor": {
+    "predictor_name": "esmfold",
+    "predictor_version": "esm-2.0.0",
+    "checkpoint_version": "esmfold_v1",
+    "database_prediction_id": "spred_esmfold_9ba8c5ed7b92"
+  },
+  "plddt_measurements": {
+    "scale": "canonical_0_100",
+    "ca_mean_plddt": 62.85,
+    "ca_min_plddt": 56.0,
+    "ca_max_plddt": 69.0,
+    "all_atom_mean_plddt": 60.28,
+    "all_atom_min_plddt": 43.0,
+    "all_atom_max_plddt": 70.0,
+    "total_atom_records": 152,
+    "total_residues": 20
+  },
+  "provenance_documentation_path": "docs/PHASE_3A_3_CHECKPOINT_RETRIEVAL_AND_REAL_CPU_INFERENCE.md",
+  "trust_boundary_disclaimer": "This manifest documents fixture origin and scientific provenance for reproducible testing. It is NOT a runtime cryptographic trust credential and must NOT be used to bypass security quarantines or automatically promote untrusted external imports to 'adapter_verified' provenance."
+}

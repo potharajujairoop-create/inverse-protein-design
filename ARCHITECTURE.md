@@ -36,7 +36,25 @@ graph TB
 
 ---
 
-## 2. Pathway Specifications
+## 2. Seven-Stage Pipeline Architecture
+
+The IPDP-2 end-to-end workflow is structured into seven distinct, decoupled stages:
+
+1. **Stage 1 — PDB Input and Processing:** Validates uploaded structure, selects chains, extracts canonical sequence, tracks residue mappings, and extracts backbone coordinates ($N, C_\alpha, C, O$).
+2. **Stage 2 — Baseline Protein Sequence Generation:** Executes ordinary inverse-folding models (ProteinSolver, ProteinMPNN, ESM-IF1) via a common adapter interface and unified orchestrator.
+3. **Stage 3 — DGIF-Guided Protein Sequence Generation:** Executes discriminator-guided autoregressive decoding with ESM-IF1, steering latent states via frozen solubility and thermostability discriminators.
+4. **Stage 4 — Candidate Collection and Validation:** Aggregates generation candidates from all pathways, performs sequence sanitization, length checking, exact-string deduplication, and consolidates multi-source provenance.
+5. **Stage 5 — Sequence-Level Evaluation:** Evaluates candidate sequences using valid model-specific native scores and sequence-level properties, strictly distinguishing computational predictions from experimental values.
+6. **Stage 6 — Structure Prediction and Structural Evaluation:** Folds candidate sequences via dedicated structure prediction models (e.g. ESMFold/AlphaFold2) and calculates structural alignment metrics (RMSD, TM-score, confidence metrics).
+7. **Stage 7 — Candidate Ranking, Visualization and Results:** Computes Pareto-optimal candidate frontiers, renders interactive web visualizations, and compiles downloadable scientific reports.
+
+> [!NOTE]
+> **Exclusion of Mutation-Level Modeling (RaSP):**
+> RaSP (*Rapid Stability Prediction*) is permanently excluded from IPDP-2. The pipeline focuses on automated whole-sequence inverse folding and structural evaluation from backbone inputs. Mutation-level perturbation modeling requiring manual mutation inputs or all-atom hydrogen placement is not part of the active or planned system architecture.
+
+---
+
+## 3. Pathway Specifications
 
 ### Pathway A: Ordinary Inverse Folding (Independent & Parallel)
 
@@ -119,7 +137,7 @@ sequenceDiagram
 
 ---
 
-## 3. Shared Candidate Dataflow & Provenance Preservation
+## 4. Shared Candidate Dataflow & Provenance Preservation
 
 When sequences emerge from Pathway A (ordinary models) and Pathway B (DGIF), they undergo strict deduplication and merging.
 
@@ -145,7 +163,7 @@ flowchart TD
 
 ---
 
-## 4. Hardware Resource Management & Dependency Isolation
+## 5. Hardware Resource Management & Dependency Isolation
 
 ### Dependency Isolation Matrix
 Due to deep learning framework version incompatibilities (e.g., PyTorch Geometric for ProteinSolver, ESM / Fairseq dependencies for ESM-IF1, and specialized CUDA versions for structure prediction), execution must be strictly isolated:

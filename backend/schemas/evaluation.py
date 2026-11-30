@@ -7,7 +7,11 @@ from pydantic import BaseModel, Field
 class CandidateStructuralEvaluationItem(BaseModel):
     """Structural evaluation outcome for an individual candidate."""
     candidate_id: str = Field(..., description="Unique candidate identifier")
-    status: Literal["evaluated", "skipped", "failed"] = Field(
+    evaluation_id: Optional[str] = Field(
+        None,
+        description="Unique structural evaluation primary key in persistence",
+    )
+    status: Literal["evaluated", "skipped", "failed", "not_evaluated"] = Field(
         ..., description="Evaluation status of this candidate"
     )
     aligned_rmsd: Optional[float] = Field(
@@ -37,7 +41,13 @@ class CandidateStructuralEvaluationItem(BaseModel):
     )
     sequence_identity: Optional[float] = Field(
         None,
-        description="Pairwise sequence identity between target and candidate over target length",
+        description="Target-normalized pairwise sequence identity: identical aligned residue pairs divided by total target sequence length (identity_count / target_sequence_length) [0.0 - 1.0]",
+        ge=0.0,
+        le=1.0,
+    )
+    aligned_pair_identity: Optional[float] = Field(
+        None,
+        description="Conventional aligned-pair sequence identity: identical aligned residue pairs divided by valid alignment length (identity_count / alignment_length) [0.0 - 1.0]",
         ge=0.0,
         le=1.0,
     )
@@ -53,6 +63,30 @@ class CandidateStructuralEvaluationItem(BaseModel):
         description="Average predicted lDDT confidence metric [0.0 - 100.0] preserved from prediction import",
         ge=0.0,
         le=100.0,
+    )
+    target_coordinate_coverage: Optional[float] = Field(
+        None,
+        description="Fraction of target residues with resolved C-alpha coordinates in structure (coordinate availability) [0.0 - 1.0]",
+        ge=0.0,
+        le=1.0,
+    )
+    candidate_coordinate_coverage: Optional[float] = Field(
+        None,
+        description="Fraction of candidate residues with resolved C-alpha coordinates in structure (coordinate availability) [0.0 - 1.0]",
+        ge=0.0,
+        le=1.0,
+    )
+    target_alignment_coverage: Optional[float] = Field(
+        None,
+        description="Fraction of target residues included in mutually aligned C-alpha coordinate pairs (alignment_length / target_length) [0.0 - 1.0]",
+        ge=0.0,
+        le=1.0,
+    )
+    candidate_alignment_coverage: Optional[float] = Field(
+        None,
+        description="Fraction of candidate residues included in mutually aligned C-alpha coordinate pairs (alignment_length / candidate_length) [0.0 - 1.0]",
+        ge=0.0,
+        le=1.0,
     )
     is_mock: bool = Field(
         False,
@@ -81,12 +115,17 @@ class GenerationStructuralEvaluationResponse(BaseModel):
     generation_id: str = Field(..., description="Target generation job identifier")
     target_structure_id: str = Field(..., description="Target structure identifier")
     selected_chain: str = Field(..., description="Target chain identifier evaluated")
-    status: Literal["completed", "partially_completed", "failed", "no_eligible_candidates"] = Field(
+    status: Literal["completed", "partially_completed", "failed", "no_eligible_candidates", "not_evaluated"] = Field(
         ..., description="Overall batch evaluation status"
     )
     total_candidates: int = Field(..., ge=0, description="Total candidates in generation")
     evaluated_candidates: int = Field(..., ge=0, description="Count of successfully evaluated candidates")
     skipped_candidates: int = Field(..., ge=0, description="Count of skipped candidates (no prediction)")
+    not_evaluated_candidates: int = Field(
+        default=0,
+        ge=0,
+        description="Count of unevaluated candidates without persisted structural evaluations",
+    )
     failed_candidates: int = Field(..., ge=0, description="Count of failed candidates")
     items: List[CandidateStructuralEvaluationItem] = Field(
         default_factory=list,

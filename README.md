@@ -55,7 +55,7 @@ inverse-protein-design/
 │
 ├── structure_evaluation/         # TM-score, RMSD alignment, and structural metrics
 │
-├── stability_analysis/           # Optional RaSP stability profiling
+├── stability_analysis/           # Candidate stability evaluation
 │
 ├── reporting/                    # Comparative analysis report generator
 │

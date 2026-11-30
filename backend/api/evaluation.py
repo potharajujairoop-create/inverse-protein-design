@@ -329,6 +329,21 @@ def evaluate_generation_structures(
 
 
 @router.get(
+    "/structural/generation/{generation_id}",
+    response_model=GenerationStructuralEvaluationResponse,
+    summary="Retrieve structural evaluation results for all candidates in a generation run",
+)
+def get_generation_structural_evaluation(
+    generation_id: str,
+) -> GenerationStructuralEvaluationResponse:
+    """
+    Retrieves the persisted structural evaluation results for all candidates in a generation job.
+    Does not rerun structural comparison during retrieval.
+    """
+    return evaluation_service.get_generation_structural_evaluation(generation_id=generation_id)
+
+
+@router.get(
     "/structural/candidate/{candidate_id}",
     response_model=CandidateStructuralEvaluationItem,
     summary="Retrieve stored structural evaluation for an individual candidate",

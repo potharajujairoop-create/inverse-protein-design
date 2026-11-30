@@ -5,7 +5,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -32,7 +32,10 @@ from backend.services.generation_service import (
     GenerationService,
     generation_service as default_generation_service,
 )
-from backend.services.structure_service import structure_service
+from backend.services.structure_service import (
+    StructureService,
+    structure_service,
+)
 from structure_evaluation.comparison import StructuralComparator
 from structure_evaluation.structure_parser import StructureParser, PDB_MOCK_MARKER
 
@@ -284,6 +287,31 @@ def _resolve_candidate_model(
     return cand_model
 
 
+def _format_utc_iso(dt_val: Union[datetime, str, None]) -> Optional[str]:
+    """
+    Format a datetime or ISO string to a canonical ISO 8601 string with explicit UTC offset (+00:00).
+    Interprets naive datetimes as UTC per persistence storage contract.
+    """
+    if dt_val is None:
+        return None
+    if isinstance(dt_val, str):
+        val = dt_val.strip()
+        if not val:
+            return None
+        if val.endswith("Z"):
+            return val[:-1] + "+00:00"
+        if "+" in val[10:] or "-" in val[10:]:
+            return val
+        return val + "+00:00"
+    if isinstance(dt_val, datetime):
+        if dt_val.tzinfo is None:
+            dt_val = dt_val.replace(tzinfo=timezone.utc)
+        else:
+            dt_val = dt_val.astimezone(timezone.utc)
+        return dt_val.isoformat()
+    return None
+
+
 class EvaluationService:
     """Service evaluating imported predicted structures against original target structures."""
 
@@ -294,14 +322,17 @@ class EvaluationService:
         predicted_structures_dir: Optional[Path] = None,
         session_factory: Optional[sessionmaker[Session]] = None,
         generation_service_instance: Optional[GenerationService] = None,
+        structure_service_instance: Optional[StructureService] = None,
     ):
         self.parser = parser or StructureParser()
         self.comparator = comparator or StructuralComparator()
         self.predicted_structures_dir = Path(predicted_structures_dir or "results/predicted_structures")
         self._session_factory = session_factory
         self._generation_service = generation_service_instance or default_generation_service
+        self._structure_service = structure_service_instance or structure_service
         self._structural_evaluations: Dict[str, CandidateStructuralEvaluationItem] = {}
         self._generation_evaluations: Dict[str, GenerationStructuralEvaluationResponse] = {}
+        self._chain_length_cache: Dict[Tuple[str, str], Optional[int]] = {}
 
     @property
     def snapshots_dir(self) -> Path:
@@ -316,11 +347,55 @@ class EvaluationService:
         """Injects GenerationService instance."""
         self._generation_service = gen_service
 
+    def set_structure_service(self, struct_service: StructureService) -> None:
+        """Injects StructureService instance."""
+        self._structure_service = struct_service
+
     def clear(self) -> None:
         """Clears cached evaluation results (for test isolation)."""
         self._structural_evaluations.clear()
         self._generation_evaluations.clear()
+        self._chain_length_cache.clear()
         self.predicted_structures_dir = Path("results/predicted_structures")
+
+    def _resolve_target_chain_length(
+        self,
+        target_structure_id: Optional[str],
+        target_chain_id: Optional[str],
+    ) -> Optional[int]:
+        """Resolves the chain-specific sequence length for a target structure.
+
+        Queries StructureService for the target structure's chain discovery response,
+        matching target_chain_id. Returns None if target structure, chain, or length
+        cannot be reliably resolved. Never silently falls back to total_residues.
+        """
+        if not target_structure_id or not target_chain_id or not self._structure_service:
+            return None
+
+        cache_key = (target_structure_id, target_chain_id)
+        if cache_key in self._chain_length_cache:
+            return self._chain_length_cache[cache_key]
+
+        resolved_length: Optional[int] = None
+        try:
+            discovery = self._structure_service.get_structure_chains(target_structure_id)
+            if discovery and discovery.chains:
+                for chain_summary in discovery.chains:
+                    if chain_summary.chain_id == target_chain_id:
+                        length = chain_summary.sequence_length or chain_summary.num_residues
+                        if length and length > 0:
+                            resolved_length = length
+                        break
+        except Exception as exc:
+            logger.warning(
+                "Could not resolve chain-specific target length for structure '%s', chain '%s': %s",
+                target_structure_id,
+                target_chain_id,
+                exc,
+            )
+
+        self._chain_length_cache[cache_key] = resolved_length
+        return resolved_length
 
     def evaluate_generation_candidate_structures(
         self,
@@ -388,7 +463,7 @@ class EvaluationService:
         gen_resp = self._generation_service.get_generation(gen_id_clean)
 
         # 4. Retrieve target structure metadata and path
-        target_meta = structure_service._structures.get(gen_resp.structure_id)
+        target_meta = self._structure_service.get_structure(gen_resp.structure_id)
         if not target_meta:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -441,7 +516,8 @@ class EvaluationService:
         db_ops: List[Dict[str, Any]] = []
         in_memory_mutations: List[Tuple[Any, Optional[float], Optional[float], Optional[int]]] = []
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        batch_eval_time = datetime.now(timezone.utc)
+        now_iso = _format_utc_iso(batch_eval_time)
 
         for cand in gen_resp.candidates:
             cid = cand.candidate_id
@@ -742,7 +818,7 @@ class EvaluationService:
             # 2. Verify structure_file_sha256 is NOT NULL, NOT empty, and valid 64-char hexadecimal.
             # 3. Cryptographically verify that in-memory byte snapshot matches recorded SHA-256.
             # 4. If any condition fails, raise PredictionArtifactMismatchError (or specific structural error).
-            associated_pred_id = None
+            associated_pred_id = getattr(cand, "prediction_id", None)
             if self._session_factory is not None:
                 with session_scope(self._session_factory) as pre_session:
                     cand_repo_pre = CandidateRepository(pre_session)
@@ -962,19 +1038,57 @@ class EvaluationService:
             # Successful evaluation!
             evaluated_count += 1
 
+            t_len = target_record.sequence_length
+            c_len = cand_record.sequence_length
+            t_aln_cov = (
+                round(float(comp_result.valid_coordinate_pair_count) / float(t_len), 4)
+                if t_len and t_len > 0
+                else None
+            )
+            c_aln_cov = (
+                round(float(comp_result.valid_coordinate_pair_count) / float(c_len), 4)
+                if c_len and c_len > 0
+                else None
+            )
+
+            aln_pair_id = None
+            if (
+                comp_result.valid_coordinate_pair_count
+                and comp_result.valid_coordinate_pair_count > 0
+            ):
+                if (
+                    comp_result.alignment_result
+                    and hasattr(comp_result.alignment_result, "identity_count")
+                    and comp_result.alignment_result.identity_count is not None
+                ):
+                    aln_pair_id = round(
+                        float(comp_result.alignment_result.identity_count)
+                        / float(comp_result.valid_coordinate_pair_count),
+                        4,
+                    )
+                elif comp_result.sequence_identity is not None and t_len and t_len > 0:
+                    id_pairs = round(comp_result.sequence_identity * t_len)
+                    aln_pair_id = round(float(id_pairs) / float(comp_result.valid_coordinate_pair_count), 4)
+
             item = CandidateStructuralEvaluationItem(
                 candidate_id=cid,
                 status="evaluated",
+                prediction_id=associated_pred_id,
                 aligned_rmsd=comp_result.ca_rmsd_angstrom,
                 tm_score=comp_result.fixed_alignment_tm_score,
                 tm_score_type="fixed_alignment_tm_score",
                 d0_angstrom=comp_result.d0_angstrom,
                 alignment_length=comp_result.valid_coordinate_pair_count,
                 sequence_identity=comp_result.sequence_identity,
+                aligned_pair_identity=aln_pair_id,
                 target_structure_id=gen_resp.structure_id,
                 target_chain_id=target_record.selected_chain,
                 candidate_chain_id=cand_record.selected_chain,
                 mean_plddt=mean_plddt,
+                target_coordinate_coverage=comp_result.target_coordinate_coverage,
+                candidate_coordinate_coverage=comp_result.candidate_coordinate_coverage,
+                target_alignment_coverage=t_aln_cov,
+                candidate_alignment_coverage=c_aln_cov,
                 is_mock=detected_mock,
                 comparison_warnings=comp_result.comparison_warnings,
                 evaluated_at=now_iso,
@@ -1112,6 +1226,7 @@ class EvaluationService:
                             continue
 
                         eval_id = f"seval_{uuid.uuid4().hex}"[:64]
+                        eval_item.evaluation_id = eval_id
 
                         warnings_dict: Dict[str, Any] = {
                             "warnings": (c_result.comparison_warnings if c_result else (eval_item.comparison_warnings or [])) or []
@@ -1121,8 +1236,9 @@ class EvaluationService:
                             warnings_dict["artifact_snapshot_path"] = f".snapshots/{snap_sha}.pdb"
                             warnings_dict["source_structure_path"] = cand_ref.predicted_structure_path
 
+                        eval_created_dt = datetime.now(timezone.utc)
                         if eval_item.status == "evaluated":
-                            eval_repo.create(
+                            created_rec = eval_repo.create(
                                 evaluation_id=eval_id,
                                 prediction_id=pred_id,
                                 candidate_id=cand_model.candidate_id,
@@ -1145,9 +1261,11 @@ class EvaluationService:
                                 error_message=None,
                                 skip_reason=None,
                                 warnings_json=warnings_dict,
+                                created_at=eval_created_dt,
                                 artifact_bytes=op.get("artifact_bytes"),
                                 artifact_sha256=snap_sha,
                             )
+                            eval_item.evaluated_at = _format_utc_iso(created_rec.created_at or eval_created_dt)
                         else:
                             eval_repo.create(
                                 evaluation_id=eval_id,
@@ -1204,12 +1322,16 @@ class EvaluationService:
         # 8. Determine overall batch status
         if evaluated_count == 0 and failed_count == 0:
             batch_status = "no_eligible_candidates"
-        elif failed_count == 0:
+        elif failed_count == 0 and skipped_count == 0:
             batch_status = "completed"
         elif evaluated_count > 0:
             batch_status = "partially_completed"
         else:
             batch_status = "failed"
+
+        not_evaluated_count = total_candidates - evaluated_count - skipped_count - failed_count
+        if not_evaluated_count < 0:
+            not_evaluated_count = 0
 
         response = GenerationStructuralEvaluationResponse(
             generation_id=generation_id,
@@ -1219,6 +1341,7 @@ class EvaluationService:
             total_candidates=total_candidates,
             evaluated_candidates=evaluated_count,
             skipped_candidates=skipped_count,
+            not_evaluated_candidates=not_evaluated_count,
             failed_candidates=failed_count,
             items=items,
             timestamp=now_iso,
@@ -1226,6 +1349,267 @@ class EvaluationService:
 
         self._generation_evaluations[generation_id] = response
         return response
+
+    def get_generation_structural_evaluation(
+        self,
+        generation_id: str,
+    ) -> GenerationStructuralEvaluationResponse:
+        """
+        Retrieves the persisted structural evaluation results for all candidates in a generation run.
+
+        Reconstructs the full batch evaluation response from durable SQLite storage if session factory
+        is available, preserving authoritative candidate associations, metric values, and prediction provenance.
+        Falls back to in-memory cache if persistence is not configured.
+
+        Args:
+            generation_id: Unique generation identifier.
+
+        Returns:
+            GenerationStructuralEvaluationResponse containing per-candidate evaluation outcomes.
+
+        Raises:
+            HTTPException: 400 if generation_id is malformed or contains unsafe path characters.
+                           404 if generation run does not exist.
+        """
+        # 1. Validate generation_id as a safe single path component (Level A Containment)
+        if not generation_id or not isinstance(generation_id, str) or not generation_id.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Generation ID must be a non-empty string.",
+            )
+
+        gen_id_clean = generation_id.strip()
+        if (
+            ".." in gen_id_clean
+            or "/" in gen_id_clean
+            or "\\" in gen_id_clean
+            or ":" in gen_id_clean
+            or gen_id_clean in {".", ".."}
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid generation ID '{generation_id}': contains unsafe path traversal or separator characters.",
+            )
+
+        # 2. Retrieve generation run metadata (raises 404 if unknown generation)
+        gen_resp = self._generation_service.get_generation(gen_id_clean)
+
+        # 3. If session factory is available, reconstruct deterministically from durable SQLite storage
+        if self._session_factory is not None:
+            try:
+                with session_scope(self._session_factory) as session:
+                    cand_repo = CandidateRepository(session)
+                    struct_repo = StructurePredictionRepository(session)
+                    eval_repo = StructuralEvaluationRepository(session)
+
+                    items: List[CandidateStructuralEvaluationItem] = []
+                    evaluated_count = 0
+                    skipped_count = 0
+                    failed_count = 0
+                    not_evaluated_count = 0
+                    latest_eval_time: Optional[str] = None
+
+                    for cand_ref in gen_resp.candidates:
+                        cid = cand_ref.candidate_id
+                        cand_model = _resolve_candidate_model(
+                            cand_repo=cand_repo,
+                            session=session,
+                            candidate_id=cid,
+                            expected_sequence=cand_ref.sequence,
+                        )
+
+                        # Retrieve evaluations for this candidate matching the generation's target structure
+                        history = eval_repo.list_history(
+                            cand_model.candidate_id,
+                            target_structure_id=gen_resp.structure_id,
+                        )
+
+                        # Select latest evaluation strictly associated with this generation_id
+                        latest_match: Optional[StructuralEvaluationModel] = None
+                        matching_pred: Optional[StructurePredictionModel] = None
+
+                        for rec in history:
+                            pred_rec = struct_repo.get_by_id(rec.prediction_id)
+                            if pred_rec is not None:
+                                meta = getattr(pred_rec, "execution_metadata", None)
+                                if isinstance(meta, dict) and meta.get("generation_id") == gen_id_clean:
+                                    latest_match = rec
+                                    matching_pred = pred_rec
+                                    break
+
+                        if latest_match is not None:
+                            mean_plddt = matching_pred.mean_plddt if matching_pred else cand_ref.structural_metrics.mean_plddt
+                            warn_list = []
+                            if latest_match.warnings_json and isinstance(latest_match.warnings_json, dict):
+                                warn_list = latest_match.warnings_json.get("warnings", [])
+
+                            iso_created = _format_utc_iso(latest_match.created_at)
+                            if iso_created and (latest_eval_time is None or iso_created > latest_eval_time):
+                                latest_eval_time = iso_created
+
+                            status_val = latest_match.evaluation_status
+                            if status_val == "evaluated":
+                                evaluated_count += 1
+                            elif status_val == "failed":
+                                failed_count += 1
+                            elif status_val == "skipped":
+                                skipped_count += 1
+                            else:
+                                not_evaluated_count += 1
+
+                            cand_len = (
+                                cand_model.sequence_length
+                                or (len(cand_model.sequence_text) if cand_model.sequence_text else None)
+                                or len(cand_ref.sequence)
+                            )
+                            valid_pairs = latest_match.valid_coordinate_pair_count
+                            target_struct_id = latest_match.target_structure_id or gen_resp.structure_id
+                            target_ch_id = latest_match.target_chain_id or gen_resp.selected_chain
+                            target_chain_len = self._resolve_target_chain_length(
+                                target_struct_id,
+                                target_ch_id,
+                            )
+                            t_aln_cov = (
+                                round(valid_pairs / target_chain_len, 4)
+                                if (valid_pairs is not None and target_chain_len and target_chain_len > 0)
+                                else None
+                            )
+                            c_aln_cov = (
+                                round(valid_pairs / cand_len, 4)
+                                if (valid_pairs is not None and cand_len and cand_len > 0)
+                                else None
+                            )
+
+                            aln_pair_id = None
+                            if (
+                                latest_match.sequence_identity is not None
+                                and target_chain_len
+                                and target_chain_len > 0
+                                and valid_pairs
+                                and valid_pairs > 0
+                            ):
+                                id_pairs = round(latest_match.sequence_identity * target_chain_len)
+                                aln_pair_id = round(float(id_pairs) / float(valid_pairs), 4)
+
+                            item = CandidateStructuralEvaluationItem(
+                                candidate_id=cid,
+                                evaluation_id=latest_match.evaluation_id,
+                                status=status_val,
+                                aligned_rmsd=latest_match.ca_rmsd_angstrom,
+                                tm_score=latest_match.fixed_alignment_tm_score,
+                                tm_score_type=latest_match.tm_score_type or "fixed_alignment_tm_score",
+                                d0_angstrom=latest_match.d0_angstrom,
+                                alignment_length=latest_match.valid_coordinate_pair_count,
+                                sequence_identity=latest_match.sequence_identity,
+                                aligned_pair_identity=aln_pair_id,
+                                target_structure_id=latest_match.target_structure_id,
+                                target_chain_id=latest_match.target_chain_id,
+                                candidate_chain_id=latest_match.candidate_chain_id,
+                                prediction_id=latest_match.prediction_id,
+                                mean_plddt=mean_plddt,
+                                target_coordinate_coverage=latest_match.target_coordinate_coverage,
+                                candidate_coordinate_coverage=latest_match.candidate_coordinate_coverage,
+                                target_alignment_coverage=t_aln_cov,
+                                candidate_alignment_coverage=c_aln_cov,
+                                is_mock=latest_match.is_mock,
+                                error_message=latest_match.error_message,
+                                skip_reason=latest_match.skip_reason,
+                                comparison_warnings=warn_list,
+                                evaluated_at=iso_created,
+                            )
+                            items.append(item)
+                            self._structural_evaluations[cid] = item
+                        else:
+                            # Candidate has not been evaluated for this generation
+                            not_evaluated_count += 1
+                            if cand_ref.structure_prediction_status != "completed":
+                                skip_reason_text = (
+                                    f"No persisted structural evaluation exists and no completed prediction is currently available "
+                                    f"(prediction status: '{cand_ref.structure_prediction_status}')."
+                                )
+                            else:
+                                skip_reason_text = "No persisted structural evaluation exists for this candidate."
+
+                            item = CandidateStructuralEvaluationItem(
+                                candidate_id=cid,
+                                evaluation_id=None,
+                                status="not_evaluated",
+                                mean_plddt=cand_ref.structural_metrics.mean_plddt,
+                                is_mock=cand_ref.structural_metrics.is_mock,
+                                skip_reason=skip_reason_text,
+                            )
+                            items.append(item)
+
+                    # Determine overall batch status
+                    if evaluated_count == 0 and skipped_count == 0 and failed_count == 0:
+                        batch_status = "not_evaluated"
+                    elif not_evaluated_count == len(items):
+                        batch_status = "not_evaluated"
+                    elif failed_count == 0 and not_evaluated_count == 0 and skipped_count == 0 and evaluated_count > 0:
+                        batch_status = "completed"
+                    elif evaluated_count > 0:
+                        batch_status = "partially_completed"
+                    elif failed_count > 0:
+                        batch_status = "failed"
+                    elif skipped_count > 0:
+                        batch_status = "no_eligible_candidates"
+                    else:
+                        batch_status = "not_evaluated"
+
+                    response = GenerationStructuralEvaluationResponse(
+                        generation_id=gen_id_clean,
+                        target_structure_id=gen_resp.structure_id,
+                        selected_chain=gen_resp.selected_chain,
+                        status=batch_status,
+                        total_candidates=len(items),
+                        evaluated_candidates=evaluated_count,
+                        skipped_candidates=skipped_count,
+                        failed_candidates=failed_count,
+                        not_evaluated_candidates=not_evaluated_count,
+                        items=items,
+                        timestamp=latest_eval_time or _format_utc_iso(datetime.now(timezone.utc)),
+                    )
+                    self._generation_evaluations[gen_id_clean] = response
+                    return response
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Could not reconstruct generation structural evaluation from database for '%s': %s",
+                    gen_id_clean,
+                    str(exc),
+                )
+
+        # 4. Fallback to in-memory cache if persistence is not configured or raised unexpected error
+        cached = self._generation_evaluations.get(gen_id_clean)
+        if cached is not None:
+            return cached
+
+        # If known generation has no evaluation in memory and no persistence
+        items_empty = [
+            CandidateStructuralEvaluationItem(
+                candidate_id=cand.candidate_id,
+                evaluation_id=None,
+                status="not_evaluated",
+                mean_plddt=cand.structural_metrics.mean_plddt,
+                is_mock=cand.structural_metrics.is_mock,
+                skip_reason="Structural evaluation has not been performed for this candidate.",
+            )
+            for cand in gen_resp.candidates
+        ]
+        return GenerationStructuralEvaluationResponse(
+            generation_id=gen_id_clean,
+            target_structure_id=gen_resp.structure_id,
+            selected_chain=gen_resp.selected_chain,
+            status="not_evaluated",
+            total_candidates=len(items_empty),
+            evaluated_candidates=0,
+            skipped_candidates=0,
+            failed_candidates=0,
+            not_evaluated_candidates=len(items_empty),
+            items=items_empty,
+            timestamp=_format_utc_iso(datetime.now(timezone.utc)),
+        )
 
     def get_candidate_structural_evaluation(
         self,
@@ -1272,8 +1656,43 @@ class EvaluationService:
                             if rec.warnings_json and isinstance(rec.warnings_json, dict):
                                 warn_list = rec.warnings_json.get("warnings", [])
 
+                            # Calculate alignment coverage metrics dynamically
+                            cand_len = (
+                                cand_model.sequence_length
+                                or (len(cand_model.sequence_text) if cand_model.sequence_text else None)
+                            )
+                            valid_pairs = rec.valid_coordinate_pair_count
+                            target_chain_len = self._resolve_target_chain_length(
+                                rec.target_structure_id,
+                                rec.target_chain_id,
+                            )
+                            t_aln_cov = (
+                                round(valid_pairs / target_chain_len, 4)
+                                if (valid_pairs is not None and target_chain_len and target_chain_len > 0)
+                                else None
+                            )
+                            c_aln_cov = (
+                                round(valid_pairs / cand_len, 4)
+                                if (valid_pairs is not None and cand_len and cand_len > 0)
+                                else None
+                            )
+
+                            aln_pair_id = None
+                            if (
+                                rec.sequence_identity is not None
+                                and target_chain_len
+                                and target_chain_len > 0
+                                and valid_pairs
+                                and valid_pairs > 0
+                            ):
+                                id_pairs = round(rec.sequence_identity * target_chain_len)
+                                aln_pair_id = round(float(id_pairs) / float(valid_pairs), 4)
+
+                            iso_created = _format_utc_iso(rec.created_at)
+
                             reconstructed = CandidateStructuralEvaluationItem(
                                 candidate_id=candidate_id,
+                                evaluation_id=rec.evaluation_id,
                                 status=rec.evaluation_status,
                                 aligned_rmsd=rec.ca_rmsd_angstrom,
                                 tm_score=rec.fixed_alignment_tm_score,
@@ -1281,16 +1700,21 @@ class EvaluationService:
                                 d0_angstrom=rec.d0_angstrom,
                                 alignment_length=rec.valid_coordinate_pair_count,
                                 sequence_identity=rec.sequence_identity,
+                                aligned_pair_identity=aln_pair_id,
                                 target_structure_id=rec.target_structure_id,
                                 target_chain_id=rec.target_chain_id,
                                 candidate_chain_id=rec.candidate_chain_id,
                                 prediction_id=rec.prediction_id,
                                 mean_plddt=mean_plddt,
+                                target_coordinate_coverage=rec.target_coordinate_coverage,
+                                candidate_coordinate_coverage=rec.candidate_coordinate_coverage,
+                                target_alignment_coverage=t_aln_cov,
+                                candidate_alignment_coverage=c_aln_cov,
                                 is_mock=rec.is_mock,
                                 error_message=rec.error_message,
                                 skip_reason=rec.skip_reason,
                                 comparison_warnings=warn_list,
-                                evaluated_at=rec.created_at.isoformat() if rec.created_at else None,
+                                evaluated_at=iso_created,
                             )
                             self._structural_evaluations[candidate_id] = reconstructed
                             return reconstructed

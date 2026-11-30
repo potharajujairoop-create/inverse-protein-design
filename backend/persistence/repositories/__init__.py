@@ -13,6 +13,7 @@ from backend.persistence.repositories.structural_evaluation_repository import (
     EvaluationArtifactPayload,
     PredictionArtifactMismatchError,
 )
+from backend.persistence.repositories.ranking_repo import RankingRepository
 
 __all__ = [
     "BaseRepository",
@@ -24,4 +25,5 @@ __all__ = [
     "StructuralEvaluationRepository",
     "EvaluationArtifactPayload",
     "PredictionArtifactMismatchError",
+    "RankingRepository",
 ]

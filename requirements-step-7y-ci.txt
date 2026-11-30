@@ -8,3 +8,4 @@ numpy==2.2.5
 biopython==1.88
 biotite==2.0.0
 scipy==1.17.0
+python-dotenv==1.2.4

@@ -33,14 +33,19 @@ from backend.services.generation_service import (
     generation_service as default_generation_service,
 )
 from backend.services.structure_service import structure_service
-from backend.persistence.session import session_scope
+from backend.persistence.session import session_scope, get_session_factory
 from backend.persistence.models.generation import CandidateModel
 from backend.persistence.models.structure import StructurePredictionModel
 from backend.persistence.repositories.candidate_repo import (
     CandidateRepository,
     CandidateSequenceCollisionError,
 )
+from backend.persistence.repositories.generation_repo import GenerationRepository
 from backend.persistence.repositories.structure_repo import StructurePredictionRepository
+from structure_prediction.plddt_scaling import (
+    validate_canonical_plddt_b_factors,
+    validate_scale_metadata,
+)
 from structure_prediction.zip_security import SecureZipExtractor, ZipSecurityViolationError
 
 logger = logging.getLogger("backend.colab_service")
@@ -168,14 +173,17 @@ class ColabService:
         if self._session_factory is None:
             return []
 
-        with session_scope(self._session_factory) as session:
-            cand_repo = CandidateRepository(session)
-            struct_repo = StructurePredictionRepository(session)
-            cand_model = cand_repo.get_by_id(candidate_id)
-            target_id = cand_model.candidate_id if cand_model else candidate_id
-            records = struct_repo.list_history(target_id, predictor_name)
-            session.expunge_all()
-            return records
+        try:
+            with session_scope(self._session_factory) as session:
+                cand_repo = CandidateRepository(session)
+                struct_repo = StructurePredictionRepository(session)
+                cand_model = cand_repo.get_by_id(candidate_id)
+                target_id = cand_model.candidate_id if cand_model else candidate_id
+                records = struct_repo.list_history(target_id, predictor_name)
+                session.expunge_all()
+                return records
+        except Exception:
+            return []
 
     def import_predicted_structures_from_file(
         self,
@@ -809,10 +817,15 @@ class ColabService:
                 mark_failure("Mock structure rejected by scientific mock quarantine policy.", is_mock_val=is_mock_flag)
                 continue
 
+            conf = entry.get("confidence") or {}
+            declared_scale = conf.get("plddt_scale")
+
             # Parse PDB: evaluate all chains without assuming single-chain A, rejecting ambiguous matches
             parse_ok, chain_id, plddt_val, err_msg = self._parse_and_validate_structure_chains(
                 struct_text=struct_text,
                 expected_sequence=expected_seq,
+                declared_scale=declared_scale,
+                provenance_metadata=conf,
             )
 
             if not parse_ok:
@@ -826,6 +839,13 @@ class ColabService:
             rel_path = f"{generation_id}/{cid}.pdb"
             file_sha256 = hashlib.sha256(struct_bytes).hexdigest()
 
+            # Verify manifest PDB SHA-256 matches packaged PDB bytes if declared
+            manifest_pdb_sha = conf.get("pdb_sha256")
+            if manifest_pdb_sha:
+                if manifest_pdb_sha.lower() != file_sha256.lower():
+                    mark_failure(f"PDB file SHA-256 mismatch against manifest confidence metadata (expected {manifest_pdb_sha}, calculated {file_sha256}).")
+                    continue
+
             imported_count += 1
             items_results.append(
                 ColabImportItemResult(
@@ -838,6 +858,60 @@ class ColabService:
                     predicted_structure_path=rel_path,
                 )
             )
+            # Confidence provenance validation:
+            # External Colab results cannot claim adapter_verified.
+            # Preserve user_declared, fallback to user_declared if omitted.
+            raw_prov = conf.get("confidence_provenance")
+            if raw_prov is None:
+                prov_val = "user_declared"
+            elif raw_prov in ("user_declared", "unverified"):
+                prov_val = raw_prov
+            else:
+                mark_failure(f"Unsupported confidence provenance '{raw_prov}' for external Colab prediction.")
+                continue
+
+            # Validate scale metadata contract
+            meta_ok, meta_err = validate_scale_metadata(conf)
+            if not meta_ok:
+                mark_failure(f"Invalid scale provenance metadata: {meta_err}")
+                continue
+
+            # Manifest pLDDT scale declaration check
+            plddt_scale = conf.get("plddt_scale")
+            if plddt_scale is not None:
+                if plddt_scale in ("fractional_0_1", "fractional"):
+                    mark_failure(f"Fractional pLDDT scale declared ('{plddt_scale}'); canonical [0.0, 100.0] scale is required.")
+                    continue
+                if plddt_scale not in ("canonical_0_100", "canonical"):
+                    mark_failure(f"Unsupported pLDDT scale declaration '{plddt_scale}'. Expected 'canonical_0_100'.")
+                    continue
+
+            # Manifest pLDDT consistency and range validation
+            manifest_mean = conf.get("mean_plddt")
+            if manifest_mean is not None:
+                if not isinstance(manifest_mean, (int, float)) or not math.isfinite(manifest_mean) or manifest_mean < 0.0 or manifest_mean > 100.0:
+                    mark_failure(f"Invalid or out-of-range manifest mean_plddt ({manifest_mean}); canonical [0.0, 100.0] scale required.")
+                    continue
+                # Conflict check: fractional manifest vs canonical PDB
+                if manifest_mean <= 1.0 and plddt_val > 1.0:
+                    mark_failure(f"Manifest mean_plddt ({manifest_mean}) indicates fractional scale while PDB B-factors are canonical.")
+                    continue
+                if manifest_mean > 1.0 and plddt_val <= 1.0 and plddt_scale not in ("canonical_0_100", "canonical"):
+                    mark_failure("Conflicting scale between manifest mean_plddt and PDB.")
+                    continue
+
+            manifest_plddts = conf.get("plddt_values")
+            if manifest_plddts is not None:
+                if not isinstance(manifest_plddts, list) or len(manifest_plddts) != len(expected_seq):
+                    mark_failure(f"Manifest plddt_values length mismatch with sequence length {len(expected_seq)}.")
+                    continue
+                if any(not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0.0 or v > 100.0 for v in manifest_plddts):
+                    mark_failure("Manifest plddt_values contains invalid, negative, or out-of-range values.")
+                    continue
+                if plddt_val > 1.0 and all(v <= 1.0 for v in manifest_plddts):
+                    mark_failure("Manifest plddt_values are fractional while PDB B-factors are canonical.")
+                    continue
+
             candidate_updates.append((target_candidate, "completed", rel_path, round(plddt_val, 2), is_mock_flag, was_already_completed))
             db_operations.append({
                 "candidate_id": cid,
@@ -846,6 +920,7 @@ class ColabService:
                 "output_structure_path": rel_path,
                 "structure_file_sha256": file_sha256,
                 "mean_plddt": round(plddt_val, 2),
+                "confidence_provenance": prov_val,
                 "is_mock": is_mock_flag,
                 "target_candidate": target_candidate,
                 "item_result": items_results[-1],
@@ -854,6 +929,15 @@ class ColabService:
                     "batch_id": batch_id,
                     "chain_id": chain_id,
                     "structure_file": struct_file_rel,
+                    "format_validation": {
+                        "status": "passed",
+                        "pdb_syntax": "passed",
+                        "coordinates_finite": True,
+                        "chain_validated": chain_id,
+                        "sequence_correspondence": "exact",
+                        "ca_coverage_validated": True,
+                        "plddt_scale": "canonical_0_100",
+                    },
                 },
             })
 
@@ -874,24 +958,34 @@ class ColabService:
                             candidate_id=op["candidate_id"],
                             expected_sequence=op["expected_sequence"],
                         )
-                        # Check existing pending/running prediction
+                        # Check existing prediction for this candidate and generation (idempotent retry)
                         history = struct_repo.list_history(cand_model.candidate_id, "esmfold")
                         pending_records = [r for r in history if r.status in ("pending", "running")]
                         pending_rec = pending_records[0] if pending_records else None
+                        target_rec = pending_rec
+                        if op["status"] == "completed" and op.get("structure_file_sha256"):
+                            identical_records = [
+                                r for r in history
+                                if r.status == "completed"
+                                and r.structure_file_sha256 == op["structure_file_sha256"]
+                                and (isinstance(r.execution_metadata, dict) and r.execution_metadata.get("generation_id") == generation_id)
+                            ]
+                            if identical_records:
+                                target_rec = identical_records[0]
 
                         op_metadata = dict(op["execution_metadata"])
                         op_metadata["imported_at"] = now_iso
 
                         if op["status"] == "completed":
-                            if pending_rec is not None:
-                                actual_pred_id = pending_rec.prediction_id
+                            if target_rec is not None:
+                                actual_pred_id = target_rec.prediction_id
                                 struct_repo.update_completed(
                                     prediction_id=actual_pred_id,
                                     output_structure_path=op["output_structure_path"],
                                     output_structure_format="pdb",
                                     structure_file_sha256=op["structure_file_sha256"],
                                     mean_plddt=op["mean_plddt"],
-                                    confidence_provenance="adapter_verified",
+                                    confidence_provenance=op.get("confidence_provenance", "user_declared"),
                                     has_pae=False,
                                     pae_matrix_path=None,
                                     is_mock=op["is_mock"],
@@ -912,7 +1006,7 @@ class ColabService:
                                     output_structure_format="pdb",
                                     structure_file_sha256=op["structure_file_sha256"],
                                     mean_plddt=op["mean_plddt"],
-                                    confidence_provenance="adapter_verified",
+                                    confidence_provenance=op.get("confidence_provenance", "user_declared"),
                                     has_pae=False,
                                     pae_matrix_path=None,
                                     is_mock=op["is_mock"],
@@ -923,8 +1017,8 @@ class ColabService:
                                 )
                             op["actual_pred_id"] = actual_pred_id
                         elif op["status"] == "failed":
-                            if pending_rec is not None:
-                                actual_pred_id = pending_rec.prediction_id
+                            if target_rec is not None:
+                                actual_pred_id = target_rec.prediction_id
                                 struct_repo.update_failed(
                                     prediction_id=actual_pred_id,
                                     error_message=op["error_message"],
@@ -957,12 +1051,6 @@ class ColabService:
                                 )
                             op["actual_pred_id"] = actual_pred_id
             except Exception as exc:
-                for f in written_files:
-                    try:
-                        if f.exists():
-                            f.unlink()
-                    except Exception:
-                        pass
                 logger.error(
                     "Failed to persist structure predictions for generation '%s': %s",
                     generation_id,
@@ -1042,11 +1130,7 @@ class ColabService:
                                 # Scoped matching: only match prediction belonging specifically to this generation
                                 gen_preds = [
                                     r for r in history
-                                    if (r.execution_metadata and r.execution_metadata.get("generation_id") == generation_id)
-                                    or (r.output_structure_path and (
-                                        r.output_structure_path.replace("\\", "/").startswith(f"{generation_id}/")
-                                        or f"/{generation_id}/" in r.output_structure_path.replace("\\", "/")
-                                    ))
+                                    if (isinstance(r.execution_metadata, dict) and r.execution_metadata.get("generation_id") == generation_id)
                                 ]
                                 if gen_preds:
                                     gen_pred = gen_preds[0]
@@ -1143,6 +1227,8 @@ class ColabService:
         self,
         struct_text: str,
         expected_sequence: str,
+        declared_scale: Optional[str] = None,
+        provenance_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, Optional[str], float, Optional[str]]:
         """
         Parses PDB text, inspecting all chains without assuming single-chain 'A'.
@@ -1465,15 +1551,18 @@ class ColabService:
                     occupancy = 0.0
 
                 # pLDDT (cols 61-66)
-                b_factor = 0.0
-                if len(stripped) >= 66:
-                    try:
-                        b_factor = float(stripped[60:66].strip())
-                    except ValueError:
-                        b_factor = 0.0
+                if len(stripped) < 66:
+                    return False, chain_id, 0.0, f"Malformed ATOM record with length < 66 chars at line {line_idx}."
+                try:
+                    b_factor = float(stripped[60:66].strip())
+                except ValueError:
+                    return False, chain_id, 0.0, f"Non-numeric pLDDT score '{stripped[60:66]}' at line {line_idx}."
 
-                if not math.isfinite(b_factor) or b_factor < 0.0 or b_factor > 100.0:
-                    return False, chain_id, 0.0, f"Invalid pLDDT score {b_factor} at line {line_idx}."
+                if not math.isfinite(b_factor):
+                    return False, chain_id, 0.0, f"Non-finite pLDDT score at line {line_idx}."
+
+                if b_factor < 0.0 or b_factor > 100.0:
+                    return False, chain_id, 0.0, f"Invalid pLDDT score {b_factor} outside canonical [0.0, 100.0] range at line {line_idx}."
 
                 res_seq = stripped[22:26].strip()
                 icode = stripped[26].strip() if len(stripped) > 26 else ""
@@ -1561,16 +1650,43 @@ class ColabService:
 
         if not matching_chains:
             lengths = {ch: len(chain_sequences[ch]) for ch in chain_order}
+            chain_diagnostics = []
+            for ch in chain_order:
+                obs_seq = chain_sequences[ch]
+                mismatches = [
+                    f"pos {i+1} (exp '{exp}', obs '{obs}')"
+                    for i, (exp, obs) in enumerate(zip(expected_sequence, obs_seq))
+                    if exp != obs
+                ]
+                if len(obs_seq) != len(expected_sequence):
+                    mismatches.append(f"length {len(obs_seq)} != expected {len(expected_sequence)}")
+                diag = f"chain '{ch}': " + (
+                    ", ".join(mismatches[:5]) + (f" and {len(mismatches)-5} more mismatches" if len(mismatches) > 5 else "")
+                    if mismatches else "no residue mismatches but length differs"
+                )
+                chain_diagnostics.append(diag)
+
             return (
                 False,
                 chain_order[0] if chain_order else None,
                 0.0,
                 f"Sequence mismatch: extracted sequence from chains {chain_order} (lengths {lengths}) "
-                f"does not match expected candidate sequence (length {len(expected_sequence)})."
+                f"does not match expected candidate sequence (length {len(expected_sequence)}). "
+                f"Diagnostics: {'; '.join(chain_diagnostics)}."
             )
 
         matched_chain = matching_chains[0]
         matched_records_plddt = chain_plddts[matched_chain]
+
+        # Enforce canonical [0.0, 100.0] pLDDT scale with boundary safety
+        scale_ok, scale_err = validate_canonical_plddt_b_factors(
+            b_factors=matched_records_plddt,
+            declared_scale=declared_scale,
+            provenance_metadata=provenance_metadata,
+        )
+        if not scale_ok:
+            return False, matched_chain, 0.0, scale_err
+
         mean_plddt = float(np.mean(matched_records_plddt)) if matched_records_plddt else 0.0
         return True, matched_chain, mean_plddt, None
 
