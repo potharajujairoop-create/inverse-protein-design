@@ -631,14 +631,39 @@ class StructuralProvenanceVerifier:
                 batch_id = pred_meta.get("batch_id")
                 # Canonical archive path strictly bound to requested generation_id
                 gen_exports_dir = os.path.join(self.exports_dir, clean_gen)
-                canonical_archive_name = f"batch-export-{clean_gen}_colab_results_v2.zip"
-                canonical_zip_path = os.path.join(gen_exports_dir, canonical_archive_name)
+                canonical_zip_path = None
+                canonical_archive_name = f"batch-export-{clean_gen}_colab_results.zip"
+
+                # Check if a persistent reference anchor exists for this generation in the database
+                try:
+                    anchor_lookup_stmt = select(StructuralBatchArchiveModel).where(
+                        StructuralBatchArchiveModel.generation_id == clean_gen,
+                        StructuralBatchArchiveModel.verification_status == "verified",
+                    ).order_by(StructuralBatchArchiveModel.created_at.desc())
+                    persisted_anchor = session.scalars(anchor_lookup_stmt).first()
+                    if persisted_anchor and os.path.exists(persisted_anchor.canonical_archive_path):
+                        canonical_zip_path = persisted_anchor.canonical_archive_path
+                        canonical_archive_name = os.path.basename(canonical_zip_path)
+                except Exception:
+                    persisted_anchor = None
+
+                if not canonical_zip_path and os.path.exists(gen_exports_dir):
+                    candidate_names = [
+                        f"batch-export-{clean_gen}_colab_results.zip",
+                        f"batch-export-{clean_gen}_colab_results_v2.zip",
+                    ]
+                    for cname in candidate_names:
+                        cpath = os.path.join(gen_exports_dir, cname)
+                        if os.path.exists(cpath):
+                            canonical_zip_path = cpath
+                            canonical_archive_name = cname
+                            break
 
                 archive_bytes = None
                 if not os.path.exists(gen_exports_dir):
                     failed_checks.append("MISSING_BATCH_ARCHIVE")
                     exclusion_codes.append(ProvenanceExclusionCode.MISSING_BATCH_ARCHIVE.value)
-                elif not os.path.exists(canonical_zip_path):
+                elif not canonical_zip_path or not os.path.exists(canonical_zip_path):
                     # Inspect directory to distinguish missing canonical archive from ambiguous/misnamed files
                     other_zips = [f for f in os.listdir(gen_exports_dir) if f.endswith(".zip")]
                     if len(other_zips) > 0:
@@ -646,7 +671,7 @@ class StructuralProvenanceVerifier:
                         exclusion_codes.append(ProvenanceExclusionCode.AMBIGUOUS_BATCH_ARCHIVE.value)
                         warnings.append(
                             f"Generation '{clean_gen}' exports directory contains zip files ({other_zips}), "
-                            f"but missing canonical archive '{canonical_archive_name}'."
+                            f"but missing canonical archive ('batch-export-{clean_gen}_colab_results.zip' or '_v2.zip')."
                         )
                     else:
                         failed_checks.append("MISSING_BATCH_ARCHIVE")

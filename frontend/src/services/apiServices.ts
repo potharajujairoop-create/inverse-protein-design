@@ -109,6 +109,51 @@ export async function generateBaseline(
   return response.data;
 }
 
+export interface GenerationTelemetrySummary {
+  total_generations: number;
+  total_candidates: number;
+  total_structure_predictions: number;
+  total_structural_evaluations: number;
+  total_ranking_runs: number;
+  active_generation?: {
+    generation_id: string;
+    target: string;
+    status: string;
+    total_candidates: number;
+    predicted_structures_count: number;
+    structural_evaluations_count: number;
+    latest_ranking_profile?: string;
+    latest_ranking_status?: string;
+    total_fronts?: number;
+    eligible_candidates?: number;
+    created_at?: string;
+  };
+  recent_generations: Array<{
+    generation_id: string;
+    target: string;
+    status: string;
+    total_candidates: number;
+    predicted_structures_count: number;
+    structural_evaluations_count: number;
+    latest_ranking_profile?: string;
+    latest_ranking_status?: string;
+    total_fronts?: number;
+    eligible_candidates?: number;
+    created_at?: string;
+  }>;
+}
+
+/**
+ * Retrieve platform-wide telemetry summary.
+ * Route: GET /api/generation/telemetry/summary
+ */
+export async function getTelemetrySummary(): Promise<GenerationTelemetrySummary> {
+  const response = await apiClient.get<GenerationTelemetrySummary>(
+    '/api/generation/telemetry/summary'
+  );
+  return response.data;
+}
+
 /**
  * Retrieve previously generated candidate collection by generation ID.
  * Route: GET /api/generation/{generation_id}

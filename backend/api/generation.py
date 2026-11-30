@@ -1,5 +1,6 @@
 """FastAPI router for multi-model baseline sequence generation and candidate retrieval."""
 
+from typing import Dict, Any
 from fastapi import APIRouter, status
 
 from backend.schemas.generation import (
@@ -24,6 +25,17 @@ router = APIRouter(prefix="/api/generation", tags=["Candidate Sequence Generatio
 def generate_baseline(request: BaselineGenerationRequest) -> BaselineGenerationResponse:
     """Generate candidate sequences using all three baseline models automatically."""
     return generation_service.generate_baseline(request)
+
+
+@router.get(
+    "/telemetry/summary",
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve platform-wide live telemetry summary",
+    description="Fetches aggregate counts and recent generation telemetry across models, properties, predictions, and rankings.",
+)
+def get_telemetry_summary() -> Dict[str, Any]:
+    """Retrieve platform-wide live telemetry summary."""
+    return generation_service.get_telemetry_summary()
 
 
 @router.get(

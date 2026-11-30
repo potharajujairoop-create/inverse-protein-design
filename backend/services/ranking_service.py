@@ -3539,31 +3539,53 @@ class RankingService:
 
         # Compute deterministic cohort fingerprint
         if profile_id == STRUCTURAL_PROFILE_B.profile_id:
-            cohort_fingerprint = self.compute_structural_cohort_fingerprint(
-                generation_id=clean_gen_id,
-                candidates=gen_resp.candidates,
-                target_structure_id=effective_target_structure_id,
-                target_chain_id=effective_target_chain_id,
-                min_alignment_coverage=min_alignment_coverage,
-                structural_results=structural_dict,
-            )
-        elif profile_id == COMBINED_PROFILE_C.profile_id:
-            with session_scope(self._session_factory) as session:
-                canon_prop_dict = self._normalize_property_results_for_combined_fingerprint(
-                    session=session,
+            try:
+                cohort_fingerprint = self.compute_structural_cohort_fingerprint(
+                    generation_id=clean_gen_id,
                     candidates=gen_resp.candidates,
-                    property_results=prop_dict,
-                    include_prediction_ids=True,
+                    target_structure_id=effective_target_structure_id,
+                    target_chain_id=effective_target_chain_id,
+                    min_alignment_coverage=min_alignment_coverage,
+                    structural_results=structural_dict,
                 )
-            cohort_fingerprint = self.compute_combined_cohort_fingerprint(
-                generation_id=clean_gen_id,
-                candidates=gen_resp.candidates,
-                target_structure_id=effective_target_structure_id,
-                target_chain_id=effective_target_chain_id,
-                min_alignment_coverage=min_alignment_coverage,
-                structural_results=structural_dict,
-                property_results=canon_prop_dict,
-            )
+            except ValueError as ve:
+                logger.warning(
+                    "Structural cohort fingerprint computation failed for generation '%s': %s. "
+                    "Falling back to unanchored fingerprint (eligible candidates: %d).",
+                    clean_gen_id,
+                    ve,
+                    ranking_resp.eligible_candidates_count,
+                )
+                base_fp = self.compute_cohort_fingerprint(clean_gen_id, gen_resp.candidates)
+                cohort_fingerprint = f"profile_b_structural:unanchored:{base_fp}"
+        elif profile_id == COMBINED_PROFILE_C.profile_id:
+            try:
+                with session_scope(self._session_factory) as session:
+                    canon_prop_dict = self._normalize_property_results_for_combined_fingerprint(
+                        session=session,
+                        candidates=gen_resp.candidates,
+                        property_results=prop_dict,
+                        include_prediction_ids=True,
+                    )
+                cohort_fingerprint = self.compute_combined_cohort_fingerprint(
+                    generation_id=clean_gen_id,
+                    candidates=gen_resp.candidates,
+                    target_structure_id=effective_target_structure_id,
+                    target_chain_id=effective_target_chain_id,
+                    min_alignment_coverage=min_alignment_coverage,
+                    structural_results=structural_dict,
+                    property_results=canon_prop_dict,
+                )
+            except ValueError as ve:
+                logger.warning(
+                    "Combined cohort fingerprint computation failed for generation '%s': %s. "
+                    "Falling back to unanchored fingerprint (eligible candidates: %d).",
+                    clean_gen_id,
+                    ve,
+                    ranking_resp.eligible_candidates_count,
+                )
+                base_fp = self.compute_cohort_fingerprint(clean_gen_id, gen_resp.candidates)
+                cohort_fingerprint = f"profile_c_combined:unanchored:{base_fp}"
         else:
             cohort_fingerprint = self.compute_cohort_fingerprint(clean_gen_id, gen_resp.candidates)
 
@@ -3879,14 +3901,21 @@ class RankingService:
                             min_alignment_coverage=hist_min_cov,
                             verify_provenance=True,
                         )
-                        curr_struct_fp = self.compute_structural_cohort_fingerprint(
-                            generation_id=clean_gen_id,
-                            candidates=gen_resp.candidates,
-                            target_structure_id=auth_tid,
-                            target_chain_id=auth_tchain,
-                            min_alignment_coverage=hist_min_cov,
-                            structural_results=curr_struct_dict,
-                        )
+                        try:
+                            curr_struct_fp = self.compute_structural_cohort_fingerprint(
+                                generation_id=clean_gen_id,
+                                candidates=gen_resp.candidates,
+                                target_structure_id=auth_tid,
+                                target_chain_id=auth_tchain,
+                                min_alignment_coverage=hist_min_cov,
+                                structural_results=curr_struct_dict,
+                            )
+                        except ValueError as ve:
+                            if latest_run.cohort_fingerprint.startswith("profile_b_structural:unanchored:"):
+                                base_fp = self.compute_cohort_fingerprint(clean_gen_id, gen_resp.candidates)
+                                curr_struct_fp = f"profile_b_structural:unanchored:{base_fp}"
+                            else:
+                                raise
                         if latest_run.cohort_fingerprint != curr_struct_fp:
                             is_stale = True
                             staleness_status = "stale"
@@ -4139,15 +4168,22 @@ class RankingService:
                             verify_provenance=True,
                         )
 
-                        curr_combined_fp = self.compute_combined_cohort_fingerprint(
-                            generation_id=clean_gen_id,
-                            candidates=gen_resp.candidates,
-                            target_structure_id=auth_tid,
-                            target_chain_id=auth_tchain,
-                            min_alignment_coverage=hist_min_cov,
-                            structural_results=curr_struct_dict,
-                            property_results=canon_prop_dict,
-                        )
+                        try:
+                            curr_combined_fp = self.compute_combined_cohort_fingerprint(
+                                generation_id=clean_gen_id,
+                                candidates=gen_resp.candidates,
+                                target_structure_id=auth_tid,
+                                target_chain_id=auth_tchain,
+                                min_alignment_coverage=hist_min_cov,
+                                structural_results=curr_struct_dict,
+                                property_results=canon_prop_dict,
+                            )
+                        except ValueError as ve:
+                            if latest_run.cohort_fingerprint.startswith("profile_c_combined:unanchored:"):
+                                base_fp = self.compute_cohort_fingerprint(clean_gen_id, gen_resp.candidates)
+                                curr_combined_fp = f"profile_c_combined:unanchored:{base_fp}"
+                            else:
+                                raise
 
                         if latest_run.cohort_fingerprint == curr_combined_fp:
                             is_stale = False

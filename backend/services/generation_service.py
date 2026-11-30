@@ -436,6 +436,86 @@ class GenerationService:
         self._generation_results[generation_id] = reconstructed
         return reconstructed
 
+    def get_telemetry_summary(self) -> Dict[str, Any]:
+        """
+        Retrieves real database-backed platform telemetry across all generations,
+        candidates, prediction statuses, evaluations, and Pareto fronts.
+        """
+        with session_scope(self._session_factory) as session:
+            from sqlalchemy import select, func, desc
+            from backend.persistence.models import (
+                GenerationModel,
+                CandidateModel,
+                GenerationCandidateModel,
+                StructurePredictionModel,
+                StructuralEvaluationModel,
+                RankingRunModel,
+            )
+
+            total_gens = session.scalar(select(func.count(GenerationModel.generation_id))) or 0
+            total_cands = session.scalar(select(func.count(CandidateModel.candidate_id))) or 0
+            total_preds = session.scalar(
+                select(func.count(StructurePredictionModel.prediction_id)).where(StructurePredictionModel.status == "completed")
+            ) or 0
+            total_evals = session.scalar(
+                select(func.count(StructuralEvaluationModel.evaluation_id)).where(StructuralEvaluationModel.evaluation_status == "evaluated")
+            ) or 0
+            total_rankings = session.scalar(select(func.count(RankingRunModel.ranking_run_id))) or 0
+
+            # Fetch recent generations
+            recent_gen_models = list(
+                session.scalars(
+                    select(GenerationModel).order_by(desc(GenerationModel.created_at)).limit(10)
+                ).all()
+            )
+
+            recent_list = []
+            for gm in recent_gen_models:
+                gid = gm.generation_id
+                num_cands = gm.total_candidates or 0
+
+                num_p = session.scalar(
+                    select(func.count(StructurePredictionModel.prediction_id))
+                    .join(GenerationCandidateModel, StructurePredictionModel.candidate_id == GenerationCandidateModel.candidate_id)
+                    .where(GenerationCandidateModel.generation_id == gid, StructurePredictionModel.status == "completed")
+                ) or 0
+
+                num_e = session.scalar(
+                    select(func.count(StructuralEvaluationModel.evaluation_id))
+                    .join(GenerationCandidateModel, StructuralEvaluationModel.candidate_id == GenerationCandidateModel.candidate_id)
+                    .where(GenerationCandidateModel.generation_id == gid, StructuralEvaluationModel.evaluation_status == "evaluated")
+                ) or 0
+
+                latest_rr = session.scalars(
+                    select(RankingRunModel).where(RankingRunModel.generation_id == gid).order_by(desc(RankingRunModel.created_at)).limit(1)
+                ).first()
+
+                recent_list.append({
+                    "generation_id": gid,
+                    "target": gm.prompt_source or "unknown",
+                    "status": gm.status,
+                    "total_candidates": num_cands,
+                    "predicted_structures_count": num_p,
+                    "structural_evaluations_count": num_e,
+                    "latest_ranking_profile": latest_rr.profile_id if latest_rr else None,
+                    "latest_ranking_status": latest_rr.status if latest_rr else None,
+                    "total_fronts": latest_rr.total_fronts if latest_rr else 0,
+                    "eligible_candidates": latest_rr.eligible_candidates if latest_rr else 0,
+                    "created_at": gm.created_at.isoformat() if gm.created_at else None,
+                })
+
+            active_gen = recent_list[0] if recent_list else None
+
+            return {
+                "total_generations": total_gens,
+                "total_candidates": total_cands,
+                "total_structure_predictions": total_preds,
+                "total_structural_evaluations": total_evals,
+                "total_ranking_runs": total_rankings,
+                "active_generation": active_gen,
+                "recent_generations": recent_list,
+            }
+
     def _reconstruct_from_persistence(
         self,
         gen_model: GenerationModel,

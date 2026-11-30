@@ -632,7 +632,15 @@ class ColabService:
         - Candidate record provenance preservation (never overwriting target PDB).
         """
         gen_resp = self._generation_service.get_generation(generation_id)
-        candidates_by_id = {c.candidate_id: c for c in gen_resp.candidates}
+        candidates_by_id: Dict[str, CandidateRecord] = {}
+        candidates_by_seq_sha: Dict[str, CandidateRecord] = {}
+        for c in gen_resp.candidates:
+            candidates_by_id[c.candidate_id] = c
+            if c.candidate_id.startswith("cand_") and len(c.candidate_id) > 17:
+                candidates_by_id[c.candidate_id[:17]] = c
+            if getattr(c, "sequence", None):
+                c_seq_sha = compute_sequence_sha256(c.sequence)
+                candidates_by_seq_sha[c_seq_sha.lower()] = c
 
         # 1. Defensive ZIP validation and bounded extraction
         try:
@@ -642,6 +650,19 @@ class ColabService:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"ZIP security violation: {str(sec_err)}"
+            )
+
+        # Early detection of accidental re-upload of export bundle (candidates.fasta present but zero 3D structure models)
+        extracted_pdb_cif = list(temp_dir.glob("**/*.pdb")) + list(temp_dir.glob("**/*.cif"))
+        has_fasta = bool(list(temp_dir.glob("**/candidates.fasta"))) or bool(list(temp_dir.glob("**/sequences.fasta")))
+        if has_fasta and not extracted_pdb_cif:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Uploaded ZIP appears to be an export bundle (containing candidates.fasta and no predicted structures), "
+                    "not a prediction results archive. Please run Google Colab ESMFold with the exported bundle and "
+                    "upload the resulting predictions ZIP archive."
+                ),
             )
 
         # 2. Locate and parse manifest.json
@@ -705,9 +726,21 @@ class ColabService:
         # 4. Process each candidate entry
         for entry in manifest_candidates:
             cid = str(entry.get("candidate_id") or "").strip()
+            entry_seq_sha = str(entry.get("sequence_sha256") or "").strip().lower()
+
+            target_candidate = None
+            if cid in candidates_by_id:
+                target_candidate = candidates_by_id[cid]
+            elif entry_seq_sha and entry_seq_sha in candidates_by_seq_sha:
+                target_candidate = candidates_by_seq_sha[entry_seq_sha]
+            else:
+                for cand_key, c_obj in candidates_by_id.items():
+                    if cid and (cand_key.startswith(cid) or cid.startswith(cand_key)):
+                        target_candidate = c_obj
+                        break
 
             # Unknown candidate check
-            if not cid or cid not in candidates_by_id:
+            if target_candidate is None:
                 failed_count += 1
                 items_results.append(
                     ColabImportItemResult(
@@ -719,13 +752,13 @@ class ColabService:
                 )
                 continue
 
-            target_candidate = candidates_by_id[cid]
+            canonical_cid = target_candidate.candidate_id
             expected_seq = target_candidate.sequence
             struct_file_rel = entry.get("structure_file") or f"{cid}.pdb"
 
             # Check if this candidate already has a truly valid, readable, intact completed prediction to protect from regressions
             was_already_completed = self._is_valid_existing_prediction(
-                candidate_id=cid,
+                candidate_id=canonical_cid,
                 generation_id=generation_id,
                 expected_sequence=expected_seq,
                 target_candidate=target_candidate,
@@ -736,7 +769,7 @@ class ColabService:
                 failed_count += 1
                 items_results.append(
                     ColabImportItemResult(
-                        candidate_id=cid,
+                        candidate_id=canonical_cid,
                         status="failed",
                         structure_file=struct_file_rel,
                         chain_id=chain,
@@ -746,7 +779,7 @@ class ColabService:
                 )
                 candidate_updates.append((target_candidate, "failed", None, None, is_mock_val, was_already_completed))
                 db_operations.append({
-                    "candidate_id": cid,
+                    "candidate_id": canonical_cid,
                     "expected_sequence": expected_seq,
                     "status": "failed",
                     "error_message": err_msg,
@@ -798,8 +831,20 @@ class ColabService:
                 )
                 continue
 
-            # Locate structure file
+            # Locate structure file: search base_dir, temp_dir, or filename matches
             struct_path = base_dir / struct_file_rel
+            if not struct_path.exists():
+                struct_path = temp_dir / struct_file_rel
+            if not struct_path.exists():
+                fname = Path(struct_file_rel).name
+                matches = [p for p in temp_dir.glob(f"**/{fname}") if p.is_file()]
+                if matches:
+                    struct_path = matches[0]
+                else:
+                    alt_matches = [p for p in temp_dir.glob(f"**/{canonical_cid[:17]}.pdb") if p.is_file()]
+                    if alt_matches:
+                        struct_path = alt_matches[0]
+
             if not struct_path.exists():
                 mark_failure(f"Predicted structure file '{struct_file_rel}' not found in archive.")
                 continue
@@ -833,10 +878,18 @@ class ColabService:
                 continue
 
             # Save structure to managed directory
-            dest_pdb_path = managed_dest_dir / f"{cid}.pdb"
+            dest_pdb_path = managed_dest_dir / f"{canonical_cid}.pdb"
             dest_pdb_path.write_bytes(struct_bytes)
             written_files.append(dest_pdb_path)
-            rel_path = f"{generation_id}/{cid}.pdb"
+            if len(canonical_cid) > 17:
+                short_dest = managed_dest_dir / f"{canonical_cid[:17]}.pdb"
+                if not short_dest.exists():
+                    try:
+                        short_dest.write_bytes(struct_bytes)
+                        written_files.append(short_dest)
+                    except Exception:
+                        pass
+            rel_path = f"{generation_id}/{canonical_cid}.pdb"
             file_sha256 = hashlib.sha256(struct_bytes).hexdigest()
 
             # Verify manifest PDB SHA-256 matches packaged PDB bytes if declared
@@ -1083,6 +1136,34 @@ class ColabService:
                 item_res.prediction_id = actual_pred_id
             if target_cand and actual_pred_id:
                 target_cand.prediction_id = actual_pred_id
+
+        # 5B. If any structures were successfully imported, copy the outer archive and anchor provenance record
+        if imported_count > 0:
+            try:
+                gen_exports_dir = self.exports_dir / generation_id
+                gen_exports_dir.mkdir(parents=True, exist_ok=True)
+                canonical_zip_path = gen_exports_dir / f"batch-export-{generation_id}_colab_results.zip"
+                shutil.copy2(temp_zip, canonical_zip_path)
+
+                archive_bytes = temp_zip.read_bytes()
+                arch_sha = hashlib.sha256(archive_bytes).hexdigest()
+                manifest_bytes = manifest_path.read_bytes()
+                m_sha = hashlib.sha256(manifest_bytes).hexdigest()
+
+                from backend.services.structural_provenance_verifier import structural_provenance_verifier
+                if self._session_factory:
+                    with session_scope(self._session_factory) as session:
+                        structural_provenance_verifier.persist_archive_record(
+                            session=session,
+                            generation_id=generation_id,
+                            canonical_archive_path=str(canonical_zip_path),
+                            archive_sha256=arch_sha,
+                            manifest_sha256=m_sha,
+                            archive_size_bytes=len(archive_bytes),
+                            candidate_count=len(manifest_candidates),
+                        )
+            except Exception as anchor_err:
+                logger.warning("Failed to anchor structural batch archive for '%s': %s", generation_id, anchor_err)
 
         # Determine overall import batch status
         if failed_count == 0:

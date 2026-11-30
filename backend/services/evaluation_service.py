@@ -1296,6 +1296,18 @@ class EvaluationService:
 
                     # Step 7Q: Database-backed evaluations and artifact payloads commit atomically
                     # within session_scope without requiring optional filesystem snapshot existence.
+
+                    # If a batch results archive exists for this generation, automatically anchor structural candidate verifications
+                    try:
+                        from backend.services.structural_provenance_verifier import structural_provenance_verifier
+                        structural_provenance_verifier.verify_and_persist_generation(
+                            session=session,
+                            generation_id=generation_id,
+                            target_structure_id=gen_resp.structure_id,
+                            target_chain_id=target_record.selected_chain,
+                        )
+                    except Exception as prov_err:
+                        logger.debug("Automatic structural provenance verification deferred or skipped for '%s': %s", generation_id, prov_err)
             except Exception as exc:
                 logger.error(
                     "Failed to persist structural evaluations for generation '%s': %s",
