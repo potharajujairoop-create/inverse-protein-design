@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict, List
 import uuid
@@ -63,6 +64,7 @@ from backend.services.colab_service import (
     PDB_MOCK_MARKER,
 )
 from backend.services.generation_service import GenerationService
+from backend.services.structural_provenance_verifier import parse_pdb_ca_atoms
 
 
 ONE_TO_THREE = {
@@ -798,3 +800,67 @@ def test_18_import_predicted_structures_from_file_convenience(test_setup, tmp_pa
     assert history[0].mean_plddt == 86.7
     assert history[0].candidate_id == can_id1
 
+
+def test_19_full_precision_fsum_mean_stability_and_pdb_consistency(test_setup):
+    """ColabService persists full-precision math.fsum C-alpha means consistent with PDB B-factors."""
+    cs: ColabService = test_setup["colab_service"]
+    gen_id = test_setup["gen_id"]
+    pub_id1 = test_setup["pub_id1"]
+    pub_id2 = test_setup["pub_id2"]
+    seq1 = test_setup["seq1"]
+    seq2 = test_setup["seq2"]
+
+    # 1. Constant repeated values that previously exhibited 2-ULP float drift under np.mean
+    cs.export_candidates_for_colab(gen_id)
+    batch1 = make_colab_results_zip(
+        generation_id=gen_id,
+        candidates=[
+            {"candidate_id": pub_id1, "sequence": seq1, "b_factor": 87.4},
+            {"candidate_id": pub_id2, "sequence": seq2, "b_factor": 84.2},
+        ],
+    )
+    resp1 = cs.import_colab_results(generation_id=gen_id, zip_bytes=batch1)
+    assert resp1.imported_count == 2
+
+    assert cs.get_candidate_prediction_history(pub_id1)[0].mean_plddt == pytest.approx(87.4, abs=1e-12)
+    assert cs.get_candidate_prediction_history(pub_id2)[0].mean_plddt == pytest.approx(84.2, abs=1e-12)
+
+    # 2. Non-constant per-residue B-factors with non-2-decimal C-alpha mean (no 2-decimal truncation)
+    per_res_plddts = [
+        88.13, 89.47, 90.21, 91.05, 87.64,
+        92.18, 90.89, 89.33, 91.77, 90.02,
+        88.91, 91.44, 90.56, 89.72, 92.31,
+        90.15, 88.68, 91.19, 90.43, 87.90,
+    ]
+    aa_map = {
+        "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
+        "Q": "GLN", "E": "GLU", "G": "GLY", "H": "HIS", "I": "ILE",
+        "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
+        "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
+    }
+    pdb_lines = [
+        f"ATOM  {idx:5d}  CA  {aa_map[aa]} A{idx:4d}    "
+        f"{idx * 1.5:8.3f}{idx * 1.2:8.3f}{idx * 0.9:8.3f}  1.00 {b_val:5.2f}           C"
+        for idx, (aa, b_val) in enumerate(zip(seq2, per_res_plddts), start=1)
+    ] + ["END"]
+    varying_pdb = "\n".join(pdb_lines) + "\n"
+
+    _, parsed_b_factors = parse_pdb_ca_atoms(varying_pdb)
+    expected_varying_mean = math.fsum(parsed_b_factors) / len(parsed_b_factors)
+    assert abs(expected_varying_mean - round(expected_varying_mean, 2)) > 1e-4
+
+    batch2 = make_colab_results_zip(
+        generation_id=gen_id,
+        candidates=[
+            {"candidate_id": pub_id1, "sequence": seq1, "b_factor": 86.7},
+            {"candidate_id": pub_id2, "sequence": seq2, "pdb_content": varying_pdb},
+        ],
+    )
+    resp2 = cs.import_colab_results(generation_id=gen_id, zip_bytes=batch2)
+    assert resp2.imported_count == 2
+
+    hist1 = cs.get_candidate_prediction_history(pub_id1)
+    hist2 = cs.get_candidate_prediction_history(pub_id2)
+    assert hist1[0].mean_plddt == pytest.approx(86.7, abs=1e-12)
+    assert hist2[0].mean_plddt == pytest.approx(expected_varying_mean, abs=1e-12)
+    assert hist2[0].mean_plddt != round(expected_varying_mean, 2)

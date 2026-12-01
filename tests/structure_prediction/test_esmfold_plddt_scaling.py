@@ -1084,3 +1084,74 @@ def test_24_external_import_metadata_contract_and_quarantine():
         assert res_bad_scale.confidence_metadata.confidence_available is False
         assert res_bad_scale.confidence_metadata.mean_plddt is None
         assert any("contract validation failed" in w for w in res_bad_scale.confidence_metadata.confidence_warnings)
+
+
+def test_25_fractional_two_decimal_pdb_scaling_and_double_conversion_guard():
+    """25. Two-decimal fractional B-factors with IEEE-754 drift convert cleanly and resist double-scaling."""
+    raw_lines = [
+        make_pdb_line("  0.29", res_num=1, aa="ASN"),
+        make_pdb_line("  0.57", res_num=2, aa="LEU"),
+        make_pdb_line("  0.58", res_num=3, aa="TYR"),
+        "END\n",
+    ]
+    converted_lines = convert_model_output_fractional_to_canonical_pdb(raw_lines)
+    assert converted_lines[0][60:66] == " 29.00"
+    assert converted_lines[1][60:66] == " 57.00"
+    assert converted_lines[2][60:66] == " 58.00"
+    for orig, conv in zip(raw_lines, converted_lines):
+        if orig.startswith("ATOM  "):
+            assert conv[:60] == orig[:60] and conv[66:] == orig[66:]
+        else:
+            assert conv == orig
+
+    # Already-canonical lines (> 1.0) must be rejected if passed back into fractional converter
+    with pytest.raises(ValueError, match="outside expected fractional range"):
+        convert_model_output_fractional_to_canonical_pdb(converted_lines)
+
+    scaled_vals = convert_model_output_fractional_to_canonical_values([0.29, 0.57, 0.58])
+    assert [round(v, 2) for v in scaled_vals] == [29.0, 57.0, 58.0]
+
+
+def test_26_remediated_metadata_absent_model_revision_and_validation():
+    """26. Remediated metadata omitting unknown model_revision passes lightweight check and rejects 'unknown'."""
+    seq = "NLY"
+    pdb_lines = [
+        make_pdb_line(" 29.00", res_num=1, aa="ASN"),
+        make_pdb_line(" 57.00", res_num=2, aa="LEU"),
+        make_pdb_line(" 58.00", res_num=3, aa="TYR"),
+        "END\n",
+    ]
+    pdb_text = "".join(pdb_lines)
+    meta = {
+        "plddt_scale": "canonical_0_100",
+        "source_scale": "fractional_0_1",
+        "conversion_factor": 100.0,
+        "conversion_applied": True,
+        "conversion_method": "multiply_by_100",
+        "model_name": "facebook/esmfold_v1",
+        "sequence_sha256": hashlib.sha256(seq.encode("utf-8")).hexdigest(),
+        "pdb_sha256": hashlib.sha256(pdb_text.encode("utf-8")).hexdigest(),
+        "mean_plddt": (29.0 + 57.0 + 58.0) / 3.0,
+        "plddt_values": [29.0, 57.0, 58.0],
+    }
+
+    ok_light, err_light = validate_scale_metadata(meta, require_provenance=False)
+    assert ok_light, err_light
+
+    ok_bf, err_bf = validate_canonical_plddt_b_factors(
+        [29.0, 57.0, 58.0],
+        declared_scale="canonical_0_100",
+        provenance_metadata=meta,
+    )
+    assert ok_bf, err_bf
+
+    # Strict provenance mode still fails closed without model_revision
+    ok_strict, err_strict = validate_scale_metadata(meta, require_provenance=True)
+    assert not ok_strict
+    assert "model_revision" in err_strict
+
+    # Explicitly setting placeholder "unknown" must be rejected even in lightweight mode
+    bad_unknown = dict(meta, model_revision="unknown")
+    ok_unk, err_unk = validate_scale_metadata(bad_unknown, require_provenance=False)
+    assert not ok_unk
+    assert "Invalid model_revision" in err_unk

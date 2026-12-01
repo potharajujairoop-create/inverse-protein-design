@@ -2007,3 +2007,367 @@ def test_30_missing_or_invalid_structural_metrics_remain_ineligible(prod_db_sess
     assert ext.is_eligible_for_profile_c is False
     assert ext.is_provenance_verified is False
 
+
+@pytest.mark.parametrize(
+    "pdb_mean,db_mean,should_pass",
+    [
+        (41.92537313432836, 41.93, True),   # ~0.004627 legacy 2-decimal diff -> PASS
+        (80.000, 80.005, True),              # 0.005 maximum 2-decimal rounding diff -> PASS
+        (70.000, 70.010, True),              # Exact 0.01 boundary with IEEE-754 cancellation -> PASS
+        (70.000, 70.011, False),             # Above 0.01 tolerance -> FAIL
+        (70.000, 70.015, False),             # Above 0.01 tolerance -> FAIL
+    ],
+)
+def test_31_plddt_precision_tolerance_boundaries(
+    isolated_db_session, test_verifier_env, pdb_mean, db_mean, should_pass
+):
+    """
+    Test 31: Verifies default plddt_tolerance=0.01 inclusive behavior (legacy 2-decimal
+    rounding diffs <= 0.005 and exact 0.01 boundary pass; >= 0.011 fail) consistently
+    across both PDB recomputation and Level 2 manifest mean verification.
+    """
+    session = isolated_db_session
+    verifier = test_verifier_env["verifier"]
+    pred_dir = test_verifier_env["pred_dir"]
+    exports_dir = test_verifier_env["exports_dir"]
+
+    gen_id = f"gen_tol_{str(db_mean).replace('.', '_')}"
+    seq = "ACDEFGHIKLMNPQRSTVWY"
+    if abs(pdb_mean - 41.92537313432836) < 1e-9:
+        seq = ("ACDEFGHIKLMNPQRSTVWY" * 4)[:67]
+        plddts = [42.0] * 66 + [37.0]
+    else:
+        plddts = [pdb_mean] * len(seq)
+
+    cand = make_test_candidate(seq)
+    session.add(cand)
+    session.add(make_test_generation(gen_id))
+    session.add(make_test_generation_candidate(gen_id, cand.candidate_id))
+
+    cand_pdb_bytes = make_synthetic_pdb(seq, plddts).encode("utf-8")
+    cand_hash = hashlib.sha256(cand_pdb_bytes).hexdigest()
+
+    cand_gen_dir = os.path.join(pred_dir, gen_id)
+    os.makedirs(cand_gen_dir, exist_ok=True)
+    with open(os.path.join(cand_gen_dir, f"{cand.candidate_id}.pdb"), "wb") as f:
+        f.write(cand_pdb_bytes)
+
+    gen_exports = os.path.join(exports_dir, gen_id)
+    os.makedirs(gen_exports, exist_ok=True)
+    archive_path = os.path.join(gen_exports, f"batch-export-{gen_id}_colab_results.zip")
+    manifest_data = {
+        "generation_id": gen_id,
+        "batch_id": f"batch-{gen_id}",
+        "candidates": [
+            {
+                "candidate_id": cand.candidate_id,
+                "sequence": seq,
+                "sequence_sha256": cand.sequence_sha256,
+                "structure_file": f"{cand.candidate_id[:17]}.pdb",
+                "confidence": {
+                    "plddt_scale": "canonical_0_100",
+                    "mean_plddt": db_mean,
+                    "plddt_values": plddts,
+                },
+            }
+        ],
+    }
+    with zipfile.ZipFile(archive_path, "w") as z:
+        z.writestr("manifest.json", json.dumps(manifest_data))
+        z.writestr(f"{cand.candidate_id[:17]}.pdb", cand_pdb_bytes)
+
+    pred = StructurePredictionModel(
+        prediction_id=f"spred_{gen_id}",
+        candidate_id=cand.candidate_id,
+        predictor_name="esmfold",
+        predictor_version="v1",
+        checkpoint_version="facebook/esmfold_v1",
+        status="completed",
+        mean_plddt=db_mean,
+        confidence_provenance="user_declared",
+        output_structure_path=f"{gen_id}/{cand.candidate_id}.pdb",
+        output_structure_format="pdb",
+        structure_file_sha256=cand_hash,
+        execution_metadata={"generation_id": gen_id, "batch_id": f"batch-{gen_id}"},
+    )
+    session.add(pred)
+    session.add(
+        StructuralEvaluationModel(
+            evaluation_id=f"seval_{gen_id}",
+            prediction_id=pred.prediction_id,
+            candidate_id=cand.candidate_id,
+            target_structure_id="struct_test",
+            target_chain_id="A",
+            evaluation_status="evaluated",
+            fixed_alignment_tm_score=0.82,
+            geometry_valid=1,
+            artifact_sha256=cand_hash,
+        )
+    )
+    session.commit()
+
+    res = verifier.verify_candidate(session=session, generation_id=gen_id, candidate_id=cand.candidate_id)
+    if should_pass:
+        assert res.is_verified is True, f"Expected verification pass for {pdb_mean} vs {db_mean}: {res.failed_checks}"
+        assert res.evidence_level == StructuralEvidenceLevel.BATCH_INTEGRITY_VERIFIED
+        assert res.is_eligible_for_profile_b is True
+        assert res.is_eligible_for_profile_c is True
+        assert "RECOMPUTED_MEAN_PLDDT_MATCH" in res.verified_checks
+        assert "BATCH_MANIFEST_VERIFIED" in res.verified_checks
+        assert "BATCH_MANIFEST_RESIDUE_PLDDT_MATCH" in res.verified_checks
+    else:
+        assert res.is_verified is False
+        assert res.evidence_level == StructuralEvidenceLevel.UNVERIFIED
+        assert res.is_eligible_for_profile_b is False
+        assert res.is_eligible_for_profile_c is False
+        assert "PLDDT_RECOMPUTATION_MISMATCH" in res.failed_checks
+
+
+def test_32_manifest_residue_level_plddt_verification_and_nonsequential_guard(isolated_db_session, test_verifier_env):
+    """
+    Test 32: Verifies residue-level manifest vs PDB correspondence catches symmetric tampering
+    even when means match, while non-sequential PDBs safely skip positional comparison.
+    """
+    session = isolated_db_session
+    verifier = test_verifier_env["verifier"]
+    pred_dir = test_verifier_env["pred_dir"]
+    exports_dir = test_verifier_env["exports_dir"]
+
+    # Case A: Symmetric tampering (+5.0 on residue 1, -5.0 on residue 2 -> same mean 80.0)
+    gen_sym = "gen_sym_tamper"
+    seq = "ACDEFGHIKLMNPQRSTVWY"
+    pdb_plddts = [80.0] * 20
+    tampered_manifest_plddts = [85.0, 75.0] + [80.0] * 18
+
+    cand_a = make_test_candidate(seq)
+    session.add(cand_a)
+    session.add(make_test_generation(gen_sym))
+    session.add(make_test_generation_candidate(gen_sym, cand_a.candidate_id))
+
+    pdb_bytes_a = make_synthetic_pdb(seq, pdb_plddts).encode("utf-8")
+    hash_a = hashlib.sha256(pdb_bytes_a).hexdigest()
+    os.makedirs(os.path.join(pred_dir, gen_sym), exist_ok=True)
+    with open(os.path.join(pred_dir, gen_sym, f"{cand_a.candidate_id}.pdb"), "wb") as f:
+        f.write(pdb_bytes_a)
+
+    os.makedirs(os.path.join(exports_dir, gen_sym), exist_ok=True)
+    with zipfile.ZipFile(os.path.join(exports_dir, gen_sym, f"batch-export-{gen_sym}_colab_results.zip"), "w") as z:
+        z.writestr(
+            "manifest.json",
+            json.dumps({
+                "generation_id": gen_sym,
+                "batch_id": f"batch-{gen_sym}",
+                "candidates": [{
+                    "candidate_id": cand_a.candidate_id,
+                    "sequence": seq,
+                    "sequence_sha256": cand_a.sequence_sha256,
+                    "structure_file": f"{cand_a.candidate_id[:17]}.pdb",
+                    "confidence": {"mean_plddt": 80.0, "plddt_values": tampered_manifest_plddts},
+                }],
+            }),
+        )
+        z.writestr(f"{cand_a.candidate_id[:17]}.pdb", pdb_bytes_a)
+
+    session.add(StructurePredictionModel(
+        prediction_id="spred_sym", candidate_id=cand_a.candidate_id, predictor_name="esmfold",
+        predictor_version="v1", status="completed", mean_plddt=80.0, confidence_provenance="user_declared",
+        output_structure_path=f"{gen_sym}/{cand_a.candidate_id}.pdb", output_structure_format="pdb",
+        structure_file_sha256=hash_a, execution_metadata={"generation_id": gen_sym},
+    ))
+    session.add(StructuralEvaluationModel(
+        evaluation_id="seval_sym", prediction_id="spred_sym", candidate_id=cand_a.candidate_id,
+        target_structure_id="struct_test", target_chain_id="A", evaluation_status="evaluated",
+        fixed_alignment_tm_score=0.80, geometry_valid=1, artifact_sha256=hash_a,
+    ))
+    session.commit()
+
+    res_a = verifier.verify_candidate(session=session, generation_id=gen_sym, candidate_id=cand_a.candidate_id)
+    assert res_a.is_verified is False
+    assert "BATCH_MANIFEST_MISMATCH" in res_a.failed_checks
+
+    # Case B: Non-sequential PDB numbering (starts at 10) safely skips positional check with warning
+    gen_nonseq = "gen_nonseq_pdb"
+    seq_b = "MKWVTFISLLFLFSSAYSRG"
+    cand_b = make_test_candidate(seq_b)
+    session.add(cand_b)
+    session.add(make_test_generation(gen_nonseq))
+    session.add(make_test_generation_candidate(gen_nonseq, cand_b.candidate_id))
+
+    nonseq_lines = []
+    for idx, aa in enumerate(seq_b, start=10):
+        res_name = THREE_LETTER.get(aa, "ALA")
+        nonseq_lines.append(
+            f"ATOM  {idx:5d}  CA  {res_name:3s} A{idx:4d}    {10.0:8.3f}{10.0:8.3f}{10.0:8.3f}{1.00:6.2f}{84.0:6.2f}           C"
+        )
+    pdb_bytes_b = ("\n".join(nonseq_lines) + "\n").encode("utf-8")
+    hash_b = hashlib.sha256(pdb_bytes_b).hexdigest()
+    os.makedirs(os.path.join(pred_dir, gen_nonseq), exist_ok=True)
+    with open(os.path.join(pred_dir, gen_nonseq, f"{cand_b.candidate_id}.pdb"), "wb") as f:
+        f.write(pdb_bytes_b)
+
+    os.makedirs(os.path.join(exports_dir, gen_nonseq), exist_ok=True)
+    with zipfile.ZipFile(os.path.join(exports_dir, gen_nonseq, f"batch-export-{gen_nonseq}_colab_results.zip"), "w") as z:
+        z.writestr(
+            "manifest.json",
+            json.dumps({
+                "generation_id": gen_nonseq,
+                "batch_id": f"batch-{gen_nonseq}",
+                "candidates": [{
+                    "candidate_id": cand_b.candidate_id,
+                    "sequence": seq_b,
+                    "sequence_sha256": cand_b.sequence_sha256,
+                    "structure_file": f"{cand_b.candidate_id[:17]}.pdb",
+                    "confidence": {"mean_plddt": 84.0, "plddt_values": [84.0] * len(seq_b)},
+                }],
+            }),
+        )
+        z.writestr(f"{cand_b.candidate_id[:17]}.pdb", pdb_bytes_b)
+
+    session.add(StructurePredictionModel(
+        prediction_id="spred_nonseq", candidate_id=cand_b.candidate_id, predictor_name="esmfold",
+        predictor_version="v1", status="completed", mean_plddt=84.0, confidence_provenance="user_declared",
+        output_structure_path=f"{gen_nonseq}/{cand_b.candidate_id}.pdb", output_structure_format="pdb",
+        structure_file_sha256=hash_b, execution_metadata={"generation_id": gen_nonseq},
+    ))
+    session.add(StructuralEvaluationModel(
+        evaluation_id="seval_nonseq", prediction_id="spred_nonseq", candidate_id=cand_b.candidate_id,
+        target_structure_id="struct_test", target_chain_id="A", evaluation_status="evaluated",
+        fixed_alignment_tm_score=0.80, geometry_valid=1, artifact_sha256=hash_b,
+    ))
+    session.commit()
+
+    res_b = verifier.verify_candidate(session=session, generation_id=gen_nonseq, candidate_id=cand_b.candidate_id)
+    assert res_b.is_verified is True
+    assert "BATCH_MANIFEST_RESIDUE_PLDDT_MATCH" not in res_b.verified_checks
+    assert any("Manifest residue-level pLDDT comparison skipped" in w for w in res_b.warnings)
+
+
+def test_33_end_to_end_67aa_colab_import_eval_and_provenance(tmp_path):
+    """
+    Test 33: Isolated end-to-end 67-residue flow (ColabService.import_colab_results ->
+    fixed-alignment TM-score comparison -> StructuralProvenanceVerifier.verify_and_persist_generation)
+    verifies full float64 persistence, Level 2 verification pass, and unaltered TM-score/coordinates.
+    """
+    import numpy as np
+    from backend.persistence.session import configure_sqlite_engine, session_scope
+    from backend.schemas.candidate import CandidateRecord
+    from backend.schemas.generation import BaselineGenerationResponse
+    from backend.services.colab_service import ColabService
+    from structure_evaluation.tm_score import calculate_fixed_alignment_tm_score
+
+    db_path = tmp_path / "isolated_8c.db"
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    configure_sqlite_engine(engine)
+    Base.metadata.create_all(engine)
+    sf = sessionmaker(autocommit=False, autoflush=False, bind=engine, expire_on_commit=False)
+
+    seq_67 = ("ACDEFGHIKLMNPQRSTVWY" * 4)[:67]
+    seq_sha = hashlib.sha256(seq_67.encode("utf-8")).hexdigest()
+    cid_67 = f"cand_{seq_sha}"
+    gen_id = "gen_e2e_67aa"
+    plddts = [42.0] * 66 + [37.0]
+    exact_mean = sum(plddts) / len(plddts)  # 41.92537313432836
+
+    # Distinct 3D helical-like C-alpha coordinates for valid non-collinear Kabsch TM-score calculation
+    coords = np.array([[i * 1.5, float(np.sin(i * 0.5) * 4.0), float(np.cos(i * 0.5) * 4.0)] for i in range(1, 68)])
+    pdb_lines = ["HEADER    ESMFOLD PREDICTED STRUCTURE\n"]
+    for idx, (aa, bf, (x, y, z)) in enumerate(zip(seq_67, plddts, coords), start=1):
+        res_name = THREE_LETTER.get(aa, "ALA")
+        pdb_lines.append(f"ATOM  {idx:5d}  CA  {res_name:3s} A{idx:4d}    {x:8.3f}{y:8.3f}{z:8.3f}{1.00:6.2f}{bf:6.2f}           C\n")
+    pdb_lines.append("END\n")
+    pdb_bytes = "".join(pdb_lines).encode("utf-8")
+    pdb_sha = hashlib.sha256(pdb_bytes).hexdigest()
+
+    target_pdb_path = tmp_path / "target_structures" / "struct_67.pdb"
+    target_pdb_path.parent.mkdir(parents=True, exist_ok=True)
+    target_pdb_path.write_bytes(pdb_bytes)
+
+    with session_scope(sf) as session:
+        session.add(make_test_generation(gen_id))
+        session.add(CandidateModel(candidate_id=cid_67, sequence_sha256=seq_sha, sequence_text=seq_67, sequence_length=67))
+        session.add(make_test_generation_candidate(gen_id, cid_67))
+
+    class StubGenSvc:
+        def get_generation(self, gid: str) -> BaselineGenerationResponse:
+            return BaselineGenerationResponse(
+                generation_id=gid, structure_id="struct_67", selected_chain="A",
+                target_sequence=seq_67, target_sequence_length=67, overall_status="success",
+                total_candidates_generated=1, unique_candidates_count=1,
+                timestamp="2026-12-01T00:00:00Z",
+                candidates=[CandidateRecord(candidate_id=cid_67, sequence=seq_67, sequence_length=67, source_models=["esmif1"], generation_types=["ordinary"], validation_status="valid")],
+            )
+
+    exports_dir = tmp_path / "exports"
+    pred_dir = tmp_path / "predicted_structures"
+    colab_svc = ColabService(exports_dir=exports_dir, predicted_structures_dir=pred_dir, session_factory=sf, generation_service_instance=StubGenSvc())
+
+    import io
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "generation_id": gen_id,
+            "batch_id": f"batch-export-{gen_id}",
+            "predictor_name": "esmfold",
+            "predictor_version": "transformers-5.13.1",
+            "checkpoint_version": "facebook/esmfold_v1",
+            "candidates": [{
+                "candidate_id": cid_67[:17],
+                "target_id": "struct_67",
+                "sequence": seq_67,
+                "sequence_sha256": seq_sha,
+                "structure_file": f"{cid_67[:17]}.pdb",
+                "confidence": {
+                    "plddt_scale": "canonical_0_100",
+                    "source_scale": "fractional_0_1",
+                    "conversion_factor": 100.0,
+                    "conversion_applied": True,
+                    "conversion_method": "multiply_by_100",
+                    "model_name": "facebook/esmfold_v1",
+                    "sequence_sha256": seq_sha,
+                    "pdb_sha256": pdb_sha,
+                    "mean_plddt": exact_mean,
+                    "plddt_values": plddts,
+                },
+            }],
+        }))
+        zf.writestr(f"{cid_67[:17]}.pdb", pdb_bytes)
+
+    imp = colab_svc.import_colab_results(gen_id, buf.getvalue())
+    assert imp.status == "completed" and imp.imported_count == 1
+    assert imp.items[0].mean_plddt == pytest.approx(exact_mean, abs=1e-12)
+
+    tm_res = calculate_fixed_alignment_tm_score(distances=np.zeros(67), target_length=67, candidate_length=67)
+    assert tm_res.fixed_alignment_tm_score == pytest.approx(1.0, abs=1e-6)
+    # Persisted PDB coordinates remain identical to original coordinates
+    persisted_pdb_lines = [l for l in (pred_dir / gen_id / f"{cid_67}.pdb").read_text(encoding="utf-8").splitlines() if l.startswith("ATOM")]
+    for orig_c, pline in zip(coords, persisted_pdb_lines):
+        assert float(pline[30:38]) == pytest.approx(orig_c[0], abs=1e-3)
+        assert float(pline[38:46]) == pytest.approx(orig_c[1], abs=1e-3)
+        assert float(pline[46:54]) == pytest.approx(orig_c[2], abs=1e-3)
+
+    with session_scope(sf) as session:
+        pred = session.scalars(select(StructurePredictionModel).where(StructurePredictionModel.candidate_id == cid_67)).one()
+        assert pred.mean_plddt == pytest.approx(exact_mean, abs=1e-12)
+        session.add(StructuralEvaluationModel(
+            evaluation_id="seval_67", prediction_id=pred.prediction_id, candidate_id=cid_67,
+            target_structure_id="struct_67", target_chain_id="A", evaluation_status="evaluated",
+            ca_rmsd_angstrom=0.0, fixed_alignment_tm_score=tm_res.fixed_alignment_tm_score,
+            valid_coordinate_pair_count=67,
+            geometry_valid=True,
+            rotation_matrix=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            translation_vector=[0.0, 0.0, 0.0],
+            artifact_bytes=pdb_bytes,
+            artifact_sha256=pdb_sha,
+        ))
+
+    verifier = StructuralProvenanceVerifier(exports_dir=str(exports_dir), predicted_structures_dir=str(pred_dir), target_structures_dir=str(tmp_path / "target_structures"))
+    with session_scope(sf) as session:
+        arch, scvs = verifier.verify_and_persist_generation(session, gen_id, target_structure_id="struct_67", target_chain_id="A")
+        assert arch.verification_status == "verified"
+        assert len(scvs) == 1
+        assert scvs[0].is_verified is True
+        assert scvs[0].evidence_level == StructuralEvidenceLevel.BATCH_INTEGRITY_VERIFIED.value
+        assert "RECOMPUTED_MEAN_PLDDT_MATCH" in (scvs[0].verified_checks or [])
+        assert "BATCH_MANIFEST_RESIDUE_PLDDT_MATCH" in (scvs[0].verified_checks or [])
+
+    engine.dispose()

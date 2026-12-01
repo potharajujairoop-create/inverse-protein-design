@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import uuid
 import zipfile
@@ -173,6 +174,50 @@ def parse_pdb_ca_atoms(pdb_content: str) -> Tuple[str, List[float]]:
     return "".join(seq_chars), b_factors
 
 
+def has_unambiguous_sequential_ca_pdb(pdb_content: str, expected_length: int) -> bool:
+    """
+    Verifies whether a PDB contains an unambiguous single-chain, single-conformation,
+    insertion-free C-alpha trace numbered sequentially 1..expected_length.
+
+    Used to guard residue-by-residue pLDDT array comparison against unsafe positional
+    assumptions on multi-chain, altLoc, insertion-code, or gapped numbering structures.
+    """
+    if expected_length <= 0:
+        return False
+
+    chains: Set[str] = set()
+    res_nums: List[int] = []
+    for line in pdb_content.splitlines():
+        if line.startswith("ATOM") and len(line) >= 27 and line[12:16].strip() == "CA":
+            if len(line.rstrip("\r\n")) < 66:
+                return False
+            # Require blank alternate location indicator (col 17) and blank insertion code (col 27)
+            if line[16] != " " or line[26] != " ":
+                return False
+            chains.add(line[21])
+            try:
+                res_nums.append(int(line[22:26].strip()))
+            except ValueError:
+                return False
+
+    return len(chains) == 1 and res_nums == list(range(1, expected_length + 1))
+
+
+def _within_plddt_tolerance(value_a: float, value_b: float, tolerance: float) -> bool:
+    """
+    Inclusive floating-point tolerance check: |a - b| <= tolerance.
+
+    Applies a minimal IEEE-754 binary subtraction cancellation margin (1e-12 * scale)
+    when tolerance > 0 so exact decimal boundaries (e.g. |70.01 - 70.0| == 0.01)
+    are not falsely rejected by float64 representation jitter.
+    """
+    if not (math.isfinite(value_a) and math.isfinite(value_b) and math.isfinite(tolerance)) or tolerance < 0.0:
+        return False
+    diff = abs(value_a - value_b)
+    eps = (1e-12 * max(1.0, abs(value_a), abs(value_b))) if tolerance > 0.0 else 0.0
+    return diff <= tolerance + eps
+
+
 class StructuralProvenanceVerifier:
     """
     Dedicated, deterministic structural provenance verification service.
@@ -248,7 +293,7 @@ class StructuralProvenanceVerifier:
         target_structure_id: Optional[str] = None,
         target_chain_id: Optional[str] = None,
         candidate_sequence: Optional[str] = None,
-        plddt_tolerance: float = 1e-4,
+        plddt_tolerance: float = 0.01,
     ) -> StructuralProvenanceVerificationResult:
         """
         Performs complete, deterministic provenance verification for an individual candidate.
@@ -260,7 +305,10 @@ class StructuralProvenanceVerifier:
             target_structure_id: Optional expected target structure ID.
             target_chain_id: Optional expected target chain ID.
             candidate_sequence: Optional explicit amino acid sequence for concordance check.
-            plddt_tolerance: Numerical tolerance for recomputed mean pLDDT comparison.
+            plddt_tolerance: Inclusive numerical tolerance for recomputed mean and residue-level
+                pLDDT comparisons. Defaults to 0.01 to accommodate legacy/external two-decimal
+                rounded records (where |x - round(x, 2)| <= 0.005 plus IEEE-754 ULP margin)
+                alongside full-precision records, while rejecting discrepancies > 0.01.
 
         Returns:
             StructuralProvenanceVerificationResult with evidence tier, verified status, and failure codes.
@@ -520,13 +568,14 @@ class StructuralProvenanceVerifier:
                 else:
                     verified_checks.append("PLDDT_CANONICAL_DOMAIN_VALID")
 
-                # Mean pLDDT recomputation comparison
+                # Mean pLDDT recomputation comparison (inclusive: difference <= plddt_tolerance)
+                # Accommodates legacy/external 2-decimal rounded DB means (|x - round(x, 2)| <= 0.005)
+                # as well as newly persisted full-precision float64 means.
                 recomputed_mean = sum(b_factors) / len(b_factors)
                 db_mean = selected_pred.mean_plddt
 
                 if db_mean is not None:
-                    mean_diff = abs(recomputed_mean - db_mean)
-                    if mean_diff > plddt_tolerance:
+                    if not _within_plddt_tolerance(recomputed_mean, float(db_mean), plddt_tolerance):
                         failed_checks.append("PLDDT_RECOMPUTATION_MISMATCH")
                         exclusion_codes.append(ProvenanceExclusionCode.PLDDT_RECOMPUTATION_MISMATCH.value)
                     else:
@@ -749,10 +798,25 @@ class StructuralProvenanceVerifier:
                                     m_plddts = conf.get("plddt_values", [])
 
                                     seq_ok = (m_sha == expected_seq_sha and (m_seq == expected_seq if expected_seq else True))
-                                    plddt_cnt_ok = len(m_plddts) == (len(expected_seq) if expected_seq else len(b_factors))
-                                    plddt_bnds_ok = all(0.0 <= v <= 100.0 for v in m_plddts) if m_plddts else False
-                                    m_mean = sum(m_plddts) / len(m_plddts) if m_plddts else -999.0
-                                    mean_ok = abs(m_mean - selected_pred.mean_plddt) < plddt_tolerance if selected_pred.mean_plddt is not None else False
+                                    plddt_cnt_ok = isinstance(m_plddts, list) and len(m_plddts) == (len(expected_seq) if expected_seq else len(b_factors))
+                                    plddt_bnds_ok = (
+                                        all(
+                                            isinstance(v, (int, float))
+                                            and not isinstance(v, bool)
+                                            and math.isfinite(float(v))
+                                            and 0.0 <= float(v) <= 100.0
+                                            for v in m_plddts
+                                        )
+                                        if (plddt_cnt_ok and m_plddts)
+                                        else False
+                                    )
+                                    m_mean = sum(float(v) for v in m_plddts) / len(m_plddts) if plddt_bnds_ok else float("nan")
+                                    # Inclusive mean check consistent with PDB recomputation check
+                                    mean_ok = (
+                                        _within_plddt_tolerance(m_mean, float(selected_pred.mean_plddt), plddt_tolerance)
+                                        if selected_pred.mean_plddt is not None and plddt_bnds_ok
+                                        else False
+                                    )
 
                                     # Verify candidate PDB in zip
                                     struct_filename = m_match.get("structure_file", f"{short_cid}.pdb")
@@ -762,10 +826,31 @@ class StructuralProvenanceVerifier:
                                         zip_hash = hashlib.sha256(zip_pdb_bytes).hexdigest()
                                         zip_hash_ok = (zip_hash == selected_pred.structure_file_sha256)
 
-                                    if seq_ok and plddt_cnt_ok and plddt_bnds_ok and mean_ok and zip_hash_ok:
+                                    # Guarded residue-level pLDDT correspondence check:
+                                    # Only perform positional zip comparison when the candidate PDB has explicitly
+                                    # established single-chain, blank-altLoc, blank-iCode, sequential 1..N C-alpha
+                                    # correspondence with no missing residues.
+                                    residue_plddt_ok = True
+                                    residue_plddt_verified = False
+                                    if seq_ok and plddt_cnt_ok and plddt_bnds_ok and zip_hash_ok and len(b_factors) == len(m_plddts):
+                                        if has_unambiguous_sequential_ca_pdb(pdb_str, len(m_plddts)):
+                                            residue_plddt_ok = all(
+                                                _within_plddt_tolerance(float(mv), float(bv), plddt_tolerance)
+                                                for mv, bv in zip(m_plddts, b_factors)
+                                            )
+                                            residue_plddt_verified = residue_plddt_ok
+                                        else:
+                                            warnings.append(
+                                                "Manifest residue-level pLDDT comparison skipped: PDB does not satisfy "
+                                                "unambiguous single-chain sequential 1..N C-alpha correspondence."
+                                            )
+
+                                    if seq_ok and plddt_cnt_ok and plddt_bnds_ok and mean_ok and zip_hash_ok and residue_plddt_ok:
                                         verified_checks.append("BATCH_ARCHIVE_CONTAINER_HASH_VERIFIED")
                                         verified_checks.append("BATCH_MANIFEST_VERIFIED")
                                         verified_checks.append("BATCH_ARCHIVE_PDB_HASH_MATCH")
+                                        if residue_plddt_verified:
+                                            verified_checks.append("BATCH_MANIFEST_RESIDUE_PLDDT_MATCH")
                                         evidence_level = StructuralEvidenceLevel.BATCH_INTEGRITY_VERIFIED
                                         is_verified = True
                                         is_execution_authenticated = False

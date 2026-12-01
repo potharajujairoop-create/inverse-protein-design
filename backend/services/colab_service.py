@@ -16,7 +16,6 @@ import uuid
 import zipfile
 
 from fastapi import HTTPException, UploadFile, status
-import numpy as np
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.schemas.candidate import CandidateRecord
@@ -923,7 +922,7 @@ class ColabService:
                     status="imported",
                     chain_id=chain_id,
                     sequence_concordance=True,
-                    mean_plddt=round(plddt_val, 2),
+                    mean_plddt=plddt_val,
                     structure_file=struct_file_rel,
                     predicted_structure_path=rel_path,
                 )
@@ -982,14 +981,14 @@ class ColabService:
                     mark_failure("Manifest plddt_values are fractional while PDB B-factors are canonical.")
                     continue
 
-            candidate_updates.append((target_candidate, "completed", rel_path, round(plddt_val, 2), is_mock_flag, was_already_completed))
+            candidate_updates.append((target_candidate, "completed", rel_path, plddt_val, is_mock_flag, was_already_completed))
             db_operations.append({
                 "candidate_id": cid,
                 "expected_sequence": expected_seq,
                 "status": "completed",
                 "output_structure_path": rel_path,
                 "structure_file_sha256": file_sha256,
-                "mean_plddt": round(plddt_val, 2),
+                "mean_plddt": plddt_val,
                 "confidence_provenance": prov_val,
                 "is_mock": is_mock_flag,
                 "target_candidate": target_candidate,
@@ -1801,7 +1800,11 @@ class ColabService:
         if not scale_ok:
             return False, matched_chain, 0.0, scale_err
 
-        mean_plddt = float(np.mean(matched_records_plddt)) if matched_records_plddt else 0.0
+        mean_plddt = (
+            math.fsum(matched_records_plddt) / len(matched_records_plddt)
+            if matched_records_plddt
+            else 0.0
+        )
         return True, matched_chain, mean_plddt, None
 
 

@@ -2477,5 +2477,117 @@ def test_zip_structure_missing_file_behavior_unchanged(client, monkeypatch, tmp_
     assert "not found in archive" in data["items"][0]["error_message"]
 
 
+def test_colab_full_precision_plddt_persistence_67_residues(client, monkeypatch, tmp_path):
+    """Stage 8C: 67-residue non-terminating C-alpha mean pLDDT persists at full float64 precision across all layers."""
+    from backend.persistence.models.structure import StructurePredictionModel
 
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    seq_67 = ("ACDEFGHIKLMNPQRSTVWY" * 4)[:67]
+    seq_sha = hashlib.sha256(seq_67.encode("utf-8")).hexdigest()
+    cid_67 = f"cand_{seq_sha}"
+    gen_id = "gen_stage8c_67aa"
 
+    # Populate 67-aa generation in isolated service + DB
+    _seed_test_generation_job(generation_id=gen_id, empty_candidates=True)
+    cand_rec = CandidateRecord(
+        candidate_id=cid_67,
+        sequence=seq_67,
+        sequence_length=67,
+        source_models=["esmif1"],
+        generation_types=["ordinary"],
+        model_scores={"esmif1": -1.2},
+        validation_status="valid",
+        duplicate_status=False,
+        occurrence_count=1,
+        identical_to_target=False,
+        generation_provenance=[],
+    )
+    gen_resp = generation_service._generation_results[gen_id]
+    gen_resp.candidates = [cand_rec]
+    gen_resp.total_candidates_generated = 1
+    gen_resp.unique_candidates_count = 1
+    gen_resp.novel_candidates_count = 1
+    with session_scope(colab_service._session_factory) as session:
+        CandidateRepository(session).create_or_get(seq_67)
+
+    # 66 residues at 42.0 + 1 residue at 37.0 -> mean = 41.92537313432836 (diff from 41.93 = 0.0046268...)
+    plddts = [42.0] * 66 + [37.0]
+    expected_exact = sum(plddts) / len(plddts)
+    assert abs(expected_exact - round(expected_exact, 2)) > 0.004
+
+    pdb_lines = ["HEADER    ESMFOLD PREDICTED STRUCTURE\n"]
+    for res_idx, (aa, bf) in enumerate(zip(seq_67, plddts), start=1):
+        res_3 = ONE_TO_THREE[aa]
+        pdb_lines.append(
+            f"ATOM  {res_idx:5d}  CA  {res_3:3s} A{res_idx:4d}    {res_idx * 1.5:8.3f}{res_idx * 0.8:8.3f}{res_idx * 0.2:8.3f}  1.00{bf:6.2f}           C\n"
+        )
+    pdb_lines.extend(["TER\n", "END\n"])
+    pdb_text = "".join(pdb_lines)
+    pdb_sha = hashlib.sha256(pdb_text.encode("utf-8")).hexdigest()
+
+    manifest = {
+        "generation_id": gen_id,
+        "batch_id": f"batch-export-{gen_id}",
+        "predictor_name": "esmfold",
+        "predictor_version": "transformers-5.13.1",
+        "checkpoint_version": "facebook/esmfold_v1",
+        "candidates": [
+            {
+                "candidate_id": cid_67[:17],
+                "target_id": "struct_1l2y_test",
+                "sequence": seq_67,
+                "sequence_sha256": seq_sha,
+                "structure_file": f"{cid_67[:17]}.pdb",
+                "parameters": {"output_format": "pdb"},
+                "confidence": {
+                    "plddt_source": "direct_output",
+                    "plddt_scale": "canonical_0_100",
+                    "source_scale": "fractional_0_1",
+                    "conversion_factor": 100.0,
+                    "conversion_applied": True,
+                    "conversion_method": "multiply_by_100",
+                    "model_name": "facebook/esmfold_v1",
+                    "sequence_sha256": seq_sha,
+                    "pdb_sha256": pdb_sha,
+                    "mean_plddt": expected_exact,
+                    "plddt_values": plddts,
+                    "confidence_provenance": "user_declared",
+                    "confidence_method": "esmfold_ca_b_factor",
+                },
+            }
+        ],
+    }
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr(f"{cid_67[:17]}.pdb", pdb_text)
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("67aa_canonical.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["imported_count"] == 1
+    # API item result preserves exact float64 mean
+    assert data["items"][0]["mean_plddt"] == pytest.approx(expected_exact, abs=1e-12)
+    assert data["items"][0]["mean_plddt"] != round(expected_exact, 2)
+    # In-memory candidate structural metrics preserves exact float64 mean
+    assert cand_rec.structural_metrics.mean_plddt == pytest.approx(expected_exact, abs=1e-12)
+    # Persisted PDB bytes remain unmodified (coordinates & B-factors preserved)
+    stored_pdb = (colab_service.predicted_structures_dir / gen_id / f"{cid_67}.pdb").read_bytes()
+    assert hashlib.sha256(stored_pdb).hexdigest() == pdb_sha
+
+    # Database record preserves exact float64 mean
+    with session_scope(colab_service._session_factory) as session:
+        sp = session.query(StructurePredictionModel).filter_by(candidate_id=cid_67).one()
+        assert sp.mean_plddt == pytest.approx(expected_exact, abs=1e-12)
+        assert sp.mean_plddt != round(expected_exact, 2)
+
+    # Reconstructed status preserves exact float64 mean
+    cand_rec.structural_metrics.mean_plddt = None
+    cand_rec.structure_prediction_status = "not_submitted"
+    status_res = colab_service.get_import_status(gen_id)
+    assert status_res.status == "fully_imported"
+    assert status_res.structures_predicted == 1
+    assert generation_service.get_generation(gen_id).candidates[0].structural_metrics.mean_plddt == pytest.approx(expected_exact, abs=1e-12)
