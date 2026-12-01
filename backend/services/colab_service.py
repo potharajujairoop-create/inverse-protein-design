@@ -665,12 +665,37 @@ class ColabService:
                 ),
             )
 
+        def _is_safe_file_within(candidate_path: Path, root_dir: Path) -> bool:
+            try:
+                resolved_root = root_dir.resolve()
+                resolved_candidate = candidate_path.resolve()
+                return candidate_path.is_file() and resolved_candidate.is_relative_to(resolved_root)
+            except Exception:
+                return False
+
+        def _find_unambiguous_member(member_name: str, context_label: str) -> Optional[Path]:
+            if not member_name or member_name in (".", ".."):
+                return None
+            matches = sorted(
+                (p for p in temp_dir.rglob("*") if p.is_file() and p.name == member_name),
+                key=lambda p: str(p),
+            )
+            if len(matches) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Ambiguous archive member '{member_name}': found {len(matches)} matching files "
+                        f"{context_label}. Archive must contain an unambiguous match for '{member_name}'."
+                    ),
+                )
+            return matches[0] if len(matches) == 1 else None
+
         # 2. Locate and parse manifest.json
         manifest_path = temp_dir / "manifest.json"
-        if not manifest_path.exists():
-            sub_manifests = list(temp_dir.glob("**/manifest.json"))
-            if sub_manifests:
-                manifest_path = sub_manifests[0]
+        if not _is_safe_file_within(manifest_path, temp_dir):
+            nested_manifest = _find_unambiguous_member("manifest.json", "in archive subdirectories")
+            if nested_manifest is not None:
+                manifest_path = nested_manifest
             else:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -714,11 +739,11 @@ class ColabService:
 
         base_dir = manifest_path.parent
         managed_dest_dir = self.predicted_structures_dir / generation_id
-        managed_dest_dir.mkdir(parents=True, exist_ok=True)
 
         items_results: List[ColabImportItemResult] = []
         candidate_updates: List[Tuple[CandidateRecord, str, Optional[str], Optional[float], bool, bool]] = []
         db_operations: List[Dict[str, Any]] = []
+        pending_file_writes: List[Tuple[str, bytes]] = []
         written_files: List[Path] = []
         imported_count = 0
         failed_count = 0
@@ -831,21 +856,23 @@ class ColabService:
                 )
                 continue
 
-            # Locate structure file: search base_dir, temp_dir, or filename matches
-            struct_path = base_dir / struct_file_rel
-            if not struct_path.exists():
-                struct_path = temp_dir / struct_file_rel
-            if not struct_path.exists():
-                fname = Path(struct_file_rel).name
-                matches = [p for p in temp_dir.glob(f"**/{fname}") if p.is_file()]
-                if matches:
-                    struct_path = matches[0]
-                else:
-                    alt_matches = [p for p in temp_dir.glob(f"**/{canonical_cid[:17]}.pdb") if p.is_file()]
-                    if alt_matches:
-                        struct_path = alt_matches[0]
+            # Locate structure file: search exact relative paths first, then unambiguous recursive fallback
+            rel_candidate = Path(str(struct_file_rel).replace("\\", "/"))
+            struct_path: Optional[Path] = None
+            if not rel_candidate.is_absolute():
+                base_candidate = base_dir / rel_candidate
+                root_candidate = temp_dir / rel_candidate
+                if _is_safe_file_within(base_candidate, temp_dir):
+                    struct_path = base_candidate
+                elif _is_safe_file_within(root_candidate, temp_dir):
+                    struct_path = root_candidate
 
-            if not struct_path.exists():
+            if struct_path is None:
+                struct_path = _find_unambiguous_member(rel_candidate.name, "in archive")
+                if struct_path is None:
+                    struct_path = _find_unambiguous_member(f"{canonical_cid[:17]}.pdb", "in archive")
+
+            if struct_path is None or not struct_path.is_file():
                 mark_failure(f"Predicted structure file '{struct_file_rel}' not found in archive.")
                 continue
 
@@ -877,18 +904,8 @@ class ColabService:
                 mark_failure(err_msg or "PDB structural validation failed.", chain=chain_id, is_mock_val=is_mock_flag)
                 continue
 
-            # Save structure to managed directory
-            dest_pdb_path = managed_dest_dir / f"{canonical_cid}.pdb"
-            dest_pdb_path.write_bytes(struct_bytes)
-            written_files.append(dest_pdb_path)
-            if len(canonical_cid) > 17:
-                short_dest = managed_dest_dir / f"{canonical_cid[:17]}.pdb"
-                if not short_dest.exists():
-                    try:
-                        short_dest.write_bytes(struct_bytes)
-                        written_files.append(short_dest)
-                    except Exception:
-                        pass
+            # Stage structure bytes for persistence after all archive members resolve unambiguously
+            pending_file_writes.append((canonical_cid, struct_bytes))
             rel_path = f"{generation_id}/{canonical_cid}.pdb"
             file_sha256 = hashlib.sha256(struct_bytes).hexdigest()
 
@@ -993,6 +1010,22 @@ class ColabService:
                     },
                 },
             })
+
+        # Write staged structure artifacts only after all entries resolved without archive-level HTTP errors
+        if pending_file_writes:
+            managed_dest_dir.mkdir(parents=True, exist_ok=True)
+            for canonical_cid, struct_bytes in pending_file_writes:
+                dest_pdb_path = managed_dest_dir / f"{canonical_cid}.pdb"
+                dest_pdb_path.write_bytes(struct_bytes)
+                written_files.append(dest_pdb_path)
+                if len(canonical_cid) > 17:
+                    short_dest = managed_dest_dir / f"{canonical_cid[:17]}.pdb"
+                    if not short_dest.exists():
+                        try:
+                            short_dest.write_bytes(struct_bytes)
+                            written_files.append(short_dest)
+                        except Exception:
+                            pass
 
         # 5. Database persistence of prediction outcomes
         now_utc = datetime.now(timezone.utc)

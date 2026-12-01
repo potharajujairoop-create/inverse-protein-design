@@ -2123,4 +2123,359 @@ def test_pdb_syntax_zero_padded_serial_rejected():
     assert "columns 11-14 model serial '001 ' is an invalid zero-padded representation" in err
 
 
+# =============================================================================
+# Stage 7B: ZIP Archive Duplicate-Basename Ambiguity Hardening Tests
+# =============================================================================
+
+def _make_manifest_dict(generation_id: str, entries: list[dict]) -> dict:
+    return {
+        "batch_id": f"batch-export-{generation_id}",
+        "generation_id": generation_id,
+        "predictor_name": "esmfold",
+        "predictor_version": "esm-2.0.0",
+        "checkpoint_version": "esmfold_v1",
+        "candidates": entries,
+    }
+
+
+def _make_manifest_entry(
+    candidate_id: str,
+    sequence: str,
+    structure_file: str,
+    mean_plddt: float = 85.0,
+) -> dict:
+    return {
+        "candidate_id": candidate_id,
+        "target_id": "struct_1l2y_test",
+        "sequence": sequence,
+        "sequence_sha256": hashlib.sha256(sequence.encode("utf-8")).hexdigest(),
+        "structure_file": structure_file,
+        "confidence": {
+            "plddt_source": "direct_output",
+            "mean_plddt": mean_plddt,
+        },
+    }
+
+
+def _isolate_colab_dirs(monkeypatch, tmp_path: Path) -> Path:
+    pred_dir = tmp_path / "predicted_structures"
+    exports_dir = tmp_path / "exports"
+    pred_dir.mkdir(parents=True, exist_ok=True)
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(colab_service, "predicted_structures_dir", pred_dir)
+    monkeypatch.setattr(colab_service, "exports_dir", exports_dir)
+    return pred_dir
+
+
+def test_zip_manifest_missing_behavior_preserved(client, monkeypatch, tmp_path):
+    """Manifest absence continues to return HTTP 400 with missing-manifest message."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_no_manifest"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("cand_native_001.pdb", _build_simulated_pdb(SEQ_TARGET))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("no_manifest.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 400
+    assert "missing mandatory 'manifest.json'" in res.json()["detail"]
+
+
+def test_zip_manifest_single_nested_accepted(client, monkeypatch, tmp_path):
+    """Exactly one nested manifest.json in a subdirectory is accepted."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_one_nested_manifest"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry("cand_native_001", SEQ_TARGET, "cand_native_001.pdb", mean_plddt=86.0)],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("bundle_dir/manifest.json", json.dumps(manifest))
+        zf.writestr("bundle_dir/cand_native_001.pdb", _build_simulated_pdb(SEQ_TARGET, mean_plddt=86.0))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("single_nested_manifest.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["imported_count"] == 1
+    assert data["status"] == "completed"
+
+
+def test_zip_manifest_multiple_nested_rejected_400_and_cleaned_up(client, monkeypatch, tmp_path):
+    """Multiple nested manifests without root manifest.json are rejected with HTTP 400 and temp dir cleaned."""
+    import tempfile
+
+    pred_dir = _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_multi_manifest"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    m1 = _make_manifest_dict(gen_id, [_make_manifest_entry("cand_native_001", SEQ_TARGET, "cand_native_001.pdb")])
+    m2 = _make_manifest_dict(gen_id, [_make_manifest_entry("cand_native_001", SEQ_TARGET, "cand_native_001.pdb")])
+
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("run_a/manifest.json", json.dumps(m1))
+        zf.writestr("run_a/cand_native_001.pdb", _build_simulated_pdb(SEQ_TARGET))
+        zf.writestr("run_b/manifest.json", json.dumps(m2))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("multi_manifest.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert "Ambiguous archive member 'manifest.json'" in detail
+    assert "unambiguous" in detail.lower()
+    assert "ipdp2_colab_import_" not in detail
+    assert not (pred_dir / gen_id).exists()
+    assert list(Path(tempfile.gettempdir()).glob("ipdp2_colab_import_*")) == []
+
+
+def test_zip_manifest_root_exact_path_precedes_nested_duplicate(client, monkeypatch, tmp_path):
+    """Root manifest.json takes precedence over an unrelated nested manifest.json."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_root_manifest"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    root_manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry("cand_native_001", SEQ_TARGET, "cand_native_001.pdb", mean_plddt=89.0)],
+    )
+    nested_manifest = _make_manifest_dict(
+        "wrong_generation_id",
+        [_make_manifest_entry("cand_native_001", SEQ_TARGET, "cand_native_001.pdb", mean_plddt=50.0)],
+    )
+
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(root_manifest))
+        zf.writestr("cand_native_001.pdb", _build_simulated_pdb(SEQ_TARGET, mean_plddt=89.0))
+        zf.writestr("extra/manifest.json", json.dumps(nested_manifest))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("root_precedence.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    assert res.json()["imported_count"] == 1
+    assert res.json()["items"][0]["mean_plddt"] == pytest.approx(89.0, abs=0.5)
+
+
+def test_zip_structure_unique_recursive_fallback_accepted(client, monkeypatch, tmp_path):
+    """Unique recursive basename match succeeds when relative path is absent."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_unique_struct_fallback"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry("cand_native_001", SEQ_TARGET, "cand_native_001.pdb", mean_plddt=84.0)],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("deep/nested/cand_native_001.pdb", _build_simulated_pdb(SEQ_TARGET, mean_plddt=84.0))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("unique_fallback.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    assert res.json()["imported_count"] == 1
+
+
+def test_zip_structure_multiple_basename_matches_rejected_400_no_partial_persist(client, monkeypatch, tmp_path):
+    """Duplicate candidate PDB basenames during recursive fallback reject with HTTP 400 and clean up."""
+    import tempfile
+
+    pred_dir = _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_multi_struct"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    # First candidate has an exact valid file; second candidate has ambiguous fallback basenames
+    manifest = _make_manifest_dict(
+        gen_id,
+        [
+            _make_manifest_entry("cand_native_001", SEQ_TARGET, "exact_native.pdb", mean_plddt=88.0),
+            _make_manifest_entry("cand_novel_002", SEQ_NOVEL_1, "dup_cand.pdb", mean_plddt=79.0),
+        ],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("exact_native.pdb", _build_simulated_pdb(SEQ_TARGET, mean_plddt=88.0))
+        zf.writestr("dir_a/dup_cand.pdb", _build_simulated_pdb(SEQ_NOVEL_1, mean_plddt=79.0))
+        zf.writestr("dir_b/dup_cand.pdb", _build_simulated_pdb(SEQ_NOVEL_1, mean_plddt=61.0))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("dup_basename.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert "Ambiguous archive member 'dup_cand.pdb'" in detail
+    assert "unambiguous" in detail.lower()
+    assert "ipdp2_colab_import_" not in detail
+    assert str(tmp_path) not in detail
+    # Ensure no partial PDB artifacts were written for cand_native_001
+    assert not (pred_dir / gen_id).exists()
+    # Ensure no prediction records were imported into DB/status
+    status_res = client.get(f"/api/generation/{gen_id}/import/colab/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["structures_predicted"] == 0
+    assert status_res.json()["status"] == "not_imported"
+    assert list(Path(tempfile.gettempdir()).glob("ipdp2_colab_import_*")) == []
+
+
+def test_zip_structure_multiple_alt_canonical_matches_rejected_400(client, monkeypatch, tmp_path):
+    """Multiple recursive matches for canonical_cid[:17].pdb are rejected with HTTP 400."""
+    import tempfile
+
+    pred_dir = _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_multi_alt"
+    gen_resp = _seed_test_generation_job(generation_id=gen_id)
+
+    cand_hash = hashlib.sha256(SEQ_TARGET.encode("utf-8")).hexdigest()
+    canonical_cid = f"cand_{cand_hash}"
+    gen_resp.candidates[0].candidate_id = canonical_cid
+    alt_fname = f"{canonical_cid[:17]}.pdb"
+
+    manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry(canonical_cid, SEQ_TARGET, "nonexistent_ref.pdb", mean_plddt=85.0)],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr(f"alt_1/{alt_fname}", _build_simulated_pdb(SEQ_TARGET, mean_plddt=85.0))
+        zf.writestr(f"alt_2/{alt_fname}", _build_simulated_pdb(SEQ_TARGET, mean_plddt=72.0))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("dup_alt.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert f"Ambiguous archive member '{alt_fname}'" in detail
+    assert "unambiguous" in detail.lower()
+    assert not (pred_dir / gen_id).exists()
+    assert list(Path(tempfile.gettempdir()).glob("ipdp2_colab_import_*")) == []
+
+
+def test_zip_structure_unique_alt_canonical_match_accepted(client, monkeypatch, tmp_path):
+    """Unique recursive match for canonical_cid[:17].pdb succeeds when structure_file ref differs."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_unique_alt"
+    gen_resp = _seed_test_generation_job(generation_id=gen_id)
+
+    cand_hash = hashlib.sha256(SEQ_TARGET.encode("utf-8")).hexdigest()
+    canonical_cid = f"cand_{cand_hash}"
+    gen_resp.candidates[0].candidate_id = canonical_cid
+    alt_fname = f"{canonical_cid[:17]}.pdb"
+
+    manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry(canonical_cid, SEQ_TARGET, "nonexistent_ref.pdb", mean_plddt=87.0)],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr(f"colab_out/{alt_fname}", _build_simulated_pdb(SEQ_TARGET, mean_plddt=87.0))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("unique_alt.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    assert res.json()["imported_count"] == 1
+
+
+def test_zip_structure_nested_manifest_base_dir_overrides_duplicate_basename(client, monkeypatch, tmp_path):
+    """Exact path relative to a nested manifest.json directory precedes duplicate basenames elsewhere."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_nested_base_dir"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry("cand_native_001", SEQ_TARGET, "cand_native_001.pdb", mean_plddt=93.0)],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("bundle/manifest.json", json.dumps(manifest))
+        zf.writestr("bundle/cand_native_001.pdb", _build_simulated_pdb(SEQ_TARGET, mean_plddt=93.0))
+        zf.writestr("stale_copy/cand_native_001.pdb", _build_simulated_pdb(SEQ_NOVEL_1, mean_plddt=41.0))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("nested_base_precedence.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["imported_count"] == 1
+    assert data["items"][0]["mean_plddt"] == pytest.approx(93.0, abs=0.5)
+
+
+def test_zip_structure_exact_relative_path_overrides_duplicate_basename(client, monkeypatch, tmp_path):
+    """Exact relative structure_file path resolves deterministically even when another folder has the same basename."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_exact_rel_path"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry("cand_native_001", SEQ_TARGET, "selected/model.pdb", mean_plddt=91.0)],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("selected/model.pdb", _build_simulated_pdb(SEQ_TARGET, mean_plddt=91.0))
+        zf.writestr("unrelated/model.pdb", _build_simulated_pdb(SEQ_NOVEL_1, mean_plddt=42.0))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("exact_rel_path.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["imported_count"] == 1
+    assert data["items"][0]["mean_plddt"] == pytest.approx(91.0, abs=0.5)
+
+
+def test_zip_structure_missing_file_behavior_unchanged(client, monkeypatch, tmp_path):
+    """Zero matches for structure_file preserves existing failed item behavior (HTTP 200, failed_count=1)."""
+    _isolate_colab_dirs(monkeypatch, tmp_path)
+    gen_id = "gen_ambig_zero_matches"
+    _seed_test_generation_job(generation_id=gen_id)
+
+    manifest = _make_manifest_dict(
+        gen_id,
+        [_make_manifest_entry("cand_native_001", SEQ_TARGET, "missing_only.pdb")],
+    )
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("other_candidate.pdb", _build_simulated_pdb(SEQ_NOVEL_1))
+
+    res = client.post(
+        f"/api/generation/{gen_id}/import/colab",
+        files={"file": ("zero_matches.zip", bio.getvalue(), "application/zip")},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "failed"
+    assert data["failed_count"] == 1
+    assert "not found in archive" in data["items"][0]["error_message"]
+
+
+
 
