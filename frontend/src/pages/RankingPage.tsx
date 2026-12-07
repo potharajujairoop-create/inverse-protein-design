@@ -32,6 +32,7 @@ import {
   ParetoScatterPlot,
   ParetoFrontTable,
   IneligibleCandidatesCard,
+  ParetoExplanationCard,
 } from '@/features/ranking';
 
 export const RankingPage: React.FC = () => {
@@ -406,6 +407,15 @@ export const RankingPage: React.FC = () => {
               {/* Metadata Card */}
               <RankingMetadataCard rankingData={rankingData} />
 
+              {/* Pareto Explanation & Objective Directions */}
+              <div className="mb-6">
+                <ParetoExplanationCard
+                  rankingData={rankingData}
+                  selectedProfileId={selectedProfileId}
+                  showMetricRoleBreakdown={true}
+                />
+              </div>
+
               {/* 2D Pareto Scatter Plot */}
               <ParetoScatterPlot
                 candidates={rankingData.candidates}
@@ -417,6 +427,7 @@ export const RankingPage: React.FC = () => {
                 candidates={rankingData.candidates}
                 generationId={generationId}
                 profileId={selectedProfileId}
+                rankingData={rankingData}
               />
 
               {/* Ineligible / Quarantined Candidates Section */}

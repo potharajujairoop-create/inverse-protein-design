@@ -27,6 +27,13 @@ import {
 } from '@/config/rankingProfiles';
 import type { ParetoRankingResponse } from '@/types/ranking';
 import {
+  ParetoExplanationCard,
+  ParetoScatterPlot,
+  WhyOptimalModal,
+  computeDynamicLeaderboardSummary,
+  type WhyOptimalCandidateContext,
+} from '@/features/ranking';
+import {
   BarChart3,
   Search,
   ArrowUpDown,
@@ -47,6 +54,8 @@ import {
   Droplets,
   Award,
   Layers,
+  Sparkles,
+  CheckCircle2,
 } from 'lucide-react';
 
 interface CandidateLeaderboardCardProps {
@@ -299,6 +308,8 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
   const [expandedCandidateId, setExpandedCandidateId] = useState<string | null>(null);
   const [copiedCandidateId, setCopiedCandidateId] = useState<string | null>(null);
   const [copiedFastaId, setCopiedFastaId] = useState<string | null>(null);
+  const [whyOptimalTarget, setWhyOptimalTarget] = useState<WhyOptimalCandidateContext | null>(null);
+  const [showScatterPlot, setShowScatterPlot] = useState<boolean>(true);
 
   // 1. Query: Persisted Property Predictions (NetSolP + TmProt)
   const {
@@ -610,6 +621,51 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     });
     return items;
   }, [filteredRows, sortField, sortDirection]);
+
+  // Dynamic Summary Counts strictly synced to unique filtered candidate IDs
+  const dynamicSummary = useMemo(() => {
+    return computeDynamicLeaderboardSummary(filteredRows);
+  }, [filteredRows]);
+
+  // Active profile objective keys (to highlight which columns participate in Pareto optimization)
+  const activeObjectiveKeys = useMemo(() => {
+    if (!rankingData) return new Set<string>();
+    const prof = getProfileById(rankingData.profile_id || selectedProfileId);
+    return new Set((prof?.objectives ?? []).map((o) => o.name));
+  }, [rankingData, selectedProfileId]);
+
+  // Filter backend ranking candidates for scatter projection cleanly without modifying front assignments
+  const filteredScatterCandidates = useMemo(() => {
+    if (!rankingData?.candidates) return [];
+    const activeIds = new Set(filteredRows.map((r) => r.candidateId));
+    return rankingData.candidates.filter(
+      (rc) =>
+        activeIds.has(rc.candidate_id) ||
+        (rc.aggregated_candidate_ids || []).some((id) => activeIds.has(id))
+    );
+  }, [rankingData, filteredRows]);
+
+  const openWhyOptimalForRow = (row: JoinedCandidateLeaderboardRow) => {
+    setWhyOptimalTarget({
+      candidateId: row.candidateId,
+      sourceModels: row.sourceModels,
+      paretoFront: row.paretoFront ?? row.paretoRank ?? 1,
+      paretoRank: row.paretoRank ?? 1,
+      validationStatus: row.validationStatus,
+      occurrenceCount: row.occurrenceCount,
+      rawObjectives: {
+        solubility: row.solubilityScore,
+        melting_temperature: row.tmScore,
+        mean_plddt: row.meanPlddt,
+        fixed_alignment_tm_score: row.fixedAlignmentTmScore,
+      },
+      auxiliaryMetrics: {
+        rmsd: row.alignedRmsd,
+        alignmentLength: row.alignmentLength,
+        sequenceIdentity: row.sequenceIdentity,
+      },
+    });
+  };
 
   // Sorting Header Click Handler
   const handleSortClick = (field: SortField) => {
@@ -987,6 +1043,94 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
       </CardHeader>
 
       <CardContent className="pt-4 space-y-4">
+        {/* Optimal Candidates Dynamic Summary Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="min-w-0 p-3 rounded-lg border border-slate-200 bg-white shadow-2xs">
+            <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+              Candidates Evaluated
+            </div>
+            <div className="text-xl font-bold text-slate-900 mt-0.5 font-mono">
+              {dynamicSummary.totalUniqueCandidates}
+            </div>
+            <div className="text-[10px] text-slate-500 mt-0.5">
+              Unique in view ({dynamicSummary.rankedEligibleCount} ranked • {candidates.length} total cohort)
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/40 shadow-2xs">
+            <div className="text-[11px] font-medium text-emerald-800 uppercase tracking-wider flex items-center gap-1">
+              <Award className="h-3.5 w-3.5 text-emerald-600" />
+              Front 1 (Optimal)
+            </div>
+            <div className="text-xl font-bold text-emerald-700 mt-0.5 font-mono">
+              {dynamicSummary.front1Count}
+            </div>
+            <div className="text-[10px] text-emerald-700/80 mt-0.5">
+              Non-dominated under active profile
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg border border-indigo-200 bg-indigo-50/40 shadow-2xs">
+            <div className="text-[11px] font-medium text-indigo-800 uppercase tracking-wider flex items-center gap-1">
+              <Layers className="h-3.5 w-3.5 text-indigo-600" />
+              Pareto Fronts
+            </div>
+            <div className="text-xl font-bold text-indigo-700 mt-0.5 font-mono">
+              {dynamicSummary.distinctFrontsCount}
+            </div>
+            <div className="text-[10px] text-indigo-700/80 mt-0.5">
+              {rankingData ? `Cohort total: ${rankingData.total_fronts} front(s)` : 'Awaiting ranking snapshot'}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg border border-slate-200 bg-white shadow-2xs">
+            <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider flex items-center gap-1">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+              Passing Validation
+            </div>
+            <div className="text-xl font-bold text-slate-900 mt-0.5 font-mono">
+              {dynamicSummary.passingValidationCount}
+            </div>
+            <div className="text-[10px] text-slate-500 mt-0.5">
+              Canonical 20-AA sequence checks
+            </div>
+          </div>
+        </div>
+
+        {/* Understanding Pareto Ranking & Optimization Direction Indicators */}
+        <ParetoExplanationCard
+          rankingData={rankingData}
+          selectedProfileId={selectedProfileId}
+          showMetricRoleBreakdown={true}
+        />
+
+        {/* Pareto Trade-Off Visualization */}
+        {rankingData && rankingData.candidates && rankingData.candidates.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <BarChart3 className="h-3.5 w-3.5 text-indigo-600" />
+                Pareto Trade-Off Visualization
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowScatterPlot((prev) => !prev)}
+                className="h-7 text-[11px] px-2.5"
+              >
+                {showScatterPlot ? 'Hide Scatter Plot' : 'Show Scatter Plot'}
+              </Button>
+            </div>
+            {showScatterPlot && (
+              <ParetoScatterPlot
+                candidates={filteredScatterCandidates}
+                profileId={rankingData.profile_id || selectedProfileId}
+              />
+            )}
+          </div>
+        )}
+
         {/* Partial Structural History Retrieval Warning */}
         {!structuralEvaluationResult && hydratedStructuralResult && hydratedStructuralResult.retrievalFailureCount > 0 && (
           <Alert variant="warning" className="border-amber-200 bg-amber-50/70 text-amber-900">
@@ -1162,20 +1306,26 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
                 <th
                   onClick={() => handleSortClick('solubility')}
                   className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="Predicted aqueous solubility propensity in E. coli [0.0 - 1.0]"
+                  title="NetSolP predicted aqueous solubility propensity in E. coli [0.0 - 1.0]. Higher indicates greater predicted solubility."
                 >
-                  <div className="flex items-center justify-end">
-                    <span>Solubility</span>
+                  <div className="flex items-center justify-end gap-1">
+                    <span>Solubility [0–1]</span>
+                    {activeObjectiveKeys.has('solubility') && (
+                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                    )}
                     {renderSortIndicator('solubility')}
                   </div>
                 </th>
                 <th
                   onClick={() => handleSortClick('predicted_tm')}
                   className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="Predicted protein melting temperature (Tm) in °C"
+                  title="TmProt predicted protein melting temperature (°C). Higher indicates greater thermal stability."
                 >
-                  <div className="flex items-center justify-end">
-                    <span>Pred Tm</span>
+                  <div className="flex items-center justify-end gap-1">
+                    <span>Pred Tm (°C)</span>
+                    {activeObjectiveKeys.has('melting_temperature') && (
+                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                    )}
                     {renderSortIndicator('predicted_tm')}
                   </div>
                 </th>
@@ -1185,30 +1335,37 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
                 <th
                   onClick={() => handleSortClick('mean_plddt')}
                   className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="Computational structure confidence (mean pLDDT) [0 - 100]"
+                  title="ESMFold computational local structure confidence (mean pLDDT) [0 - 100]. Higher indicates higher confidence."
                 >
-                  <div className="flex items-center justify-end">
-                    <span>pLDDT</span>
+                  <div className="flex items-center justify-end gap-1">
+                    <span>pLDDT [0–100]</span>
+                    {activeObjectiveKeys.has('mean_plddt') && (
+                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                    )}
                     {renderSortIndicator('mean_plddt')}
                   </div>
                 </th>
                 <th
                   onClick={() => handleSortClick('fixed_tm_score')}
                   className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="Fixed-alignment TM-like score [0.0 - 1.0] (higher is better)"
+                  title="Fixed-alignment TM-like score [0.0 - 1.0] after Kabsch superposition (distinct from TM-align). Higher indicates closer fold congruence."
                 >
-                  <div className="flex items-center justify-end">
-                    <span>TM-Score</span>
+                  <div className="flex items-center justify-end gap-1">
+                    <span>TM-like [0–1]</span>
+                    {activeObjectiveKeys.has('fixed_alignment_tm_score') && (
+                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                    )}
                     {renderSortIndicator('fixed_tm_score')}
                   </div>
                 </th>
                 <th
                   onClick={() => handleSortClick('rmsd')}
                   className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="C-alpha RMSD in Ångströms after optimal Kabsch superposition (lower is closer)"
+                  title="C-alpha RMSD in Ångströms after optimal Kabsch superposition. Auxiliary informational metric only (not used in Pareto ranking)."
                 >
-                  <div className="flex items-center justify-end">
-                    <span>RMSD</span>
+                  <div className="flex items-center justify-end gap-1">
+                    <span>RMSD (Å)</span>
+                    <span className="text-[9px] font-normal text-slate-400">(Aux)</span>
                     {renderSortIndicator('rmsd')}
                   </div>
                 </th>
@@ -1228,16 +1385,19 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
                   title="Target-normalized sequence identity (% over target length)"
                 >
                   <div className="flex items-center justify-end">
-                    <span>Seq Id</span>
+                    <span>Seq Id (%)</span>
                     {renderSortIndicator('sequence_identity')}
                   </div>
+                </th>
+                <th className="py-2.5 px-3 text-center" title="Explanation for Front 1 Pareto-optimal candidates">
+                  <span>Explain</span>
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {sortedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={15} className="py-8 px-4 text-center text-slate-500">
+                  <td colSpan={16} className="py-8 px-4 text-center text-slate-500">
                     <AlertCircle className="h-6 w-6 text-slate-400 mx-auto mb-2" />
                     <p className="font-medium text-xs text-slate-700">No candidates match current filters.</p>
                     <p className="text-[11px] text-slate-400 mt-1">Try adjusting the search query or resetting filters.</p>
@@ -1408,12 +1568,36 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
                             <span className="text-slate-300">—</span>
                           )}
                         </td>
+
+                        {/* Why Optimal? Explanation Action */}
+                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                          {row.rankingStatus === 'ranked' && (row.isNonDominated || row.paretoFront === 1) ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openWhyOptimalForRow(row);
+                              }}
+                              className="h-6 px-2 text-[10px] gap-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                              title="Inspect why this candidate is on Pareto Front 1"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              Why Optimal?
+                            </Button>
+                          ) : row.rankingStatus === 'ranked' ? (
+                            <span className="text-[10px] text-slate-400 font-mono">Front {row.paretoFront}</span>
+                          ) : (
+                            <span className="text-[10px] text-slate-300">—</span>
+                          )}
+                        </td>
                       </tr>
 
                       {/* Expandable Deep-Dive Inspection Panel */}
                       {isExpanded && (
                         <tr className="bg-slate-50/90 border-b border-slate-200">
-                          <td colSpan={15} className="p-4 space-y-4">
+                          <td colSpan={16} className="p-4 space-y-4">
                             <div className="bg-white rounded-lg border border-slate-200 p-4 shadow-2xs space-y-4">
                               {/* Header & Quick Actions */}
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -1483,19 +1667,33 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
                                     <Award className="h-4 w-4 text-indigo-600" />
                                     <span>Pareto Optimization Status ({getProfileById(selectedProfileId)?.name})</span>
                                   </div>
-                                  {row.rankingStatus === 'ranked' ? (
-                                    <Badge className={row.isNonDominated || row.paretoFront === 1 ? 'bg-emerald-600 text-white font-mono text-[10px]' : 'bg-indigo-600 text-white font-mono text-[10px]'}>
-                                      {row.isNonDominated || row.paretoFront === 1 ? 'Pareto Optimal (Front 1)' : `Front ${row.paretoFront}`}
-                                    </Badge>
-                                  ) : row.rankingStatus === 'ineligible' ? (
+                                  <div className="flex items-center gap-2">
+                                    {row.rankingStatus === 'ranked' && (row.isNonDominated || row.paretoFront === 1) && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => openWhyOptimalForRow(row)}
+                                        className="h-6 px-2 text-[10px] gap-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                      >
+                                        <Sparkles className="h-3 w-3" />
+                                        Why Optimal?
+                                      </Button>
+                                    )}
+                                    {row.rankingStatus === 'ranked' ? (
+                                      <Badge className={row.isNonDominated || row.paretoFront === 1 ? 'bg-emerald-600 text-white font-mono text-[10px]' : 'bg-indigo-600 text-white font-mono text-[10px]'}>
+                                        {row.isNonDominated || row.paretoFront === 1 ? 'Pareto Optimal (Front 1)' : `Front ${row.paretoFront}`}
+                                      </Badge>
+                                    ) : row.rankingStatus === 'ineligible' ? (
                                     <Badge variant="outline" className="border-amber-300 text-amber-800 bg-amber-50 font-mono text-[10px]">
                                       Ineligible
                                     </Badge>
-                                  ) : (
-                                    <Badge variant="outline" className="border-slate-300 text-slate-600 bg-white font-mono text-[10px]">
-                                      Unranked
-                                    </Badge>
-                                  )}
+                                    ) : (
+                                      <Badge variant="outline" className="border-slate-300 text-slate-600 bg-white font-mono text-[10px]">
+                                        Unranked
+                                      </Badge>
+                                    )}
+                                  </div>
                                 </div>
                                 {row.rankingStatus === 'ranked' ? (
                                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px] text-slate-700 font-mono">
@@ -1677,6 +1875,16 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
           </table>
         </div>
       </CardContent>
+
+      <WhyOptimalModal
+        open={Boolean(whyOptimalTarget)}
+        onOpenChange={(open) => {
+          if (!open) setWhyOptimalTarget(null);
+        }}
+        candidate={whyOptimalTarget}
+        rankingData={rankingData}
+        selectedProfileId={rankingData?.profile_id || selectedProfileId}
+      />
     </Card>
   );
 };

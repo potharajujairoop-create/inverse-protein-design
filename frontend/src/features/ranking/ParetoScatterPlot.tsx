@@ -18,6 +18,10 @@ import type { RankingCandidateOutput } from '@/types/ranking';
 import {
   getProfileById,
   getDefaultProfileId,
+  OBJECTIVE_SOLUBILITY,
+  OBJECTIVE_MELTING_TEMPERATURE,
+  OBJECTIVE_MEAN_PLDDT,
+  OBJECTIVE_FIXED_ALIGNMENT_TM_SCORE,
 } from '@/config/rankingProfiles';
 import { formatObjectiveValue } from './ParetoFrontTable';
 
@@ -50,6 +54,18 @@ export const FRONT_COLORS: Record<number, string> = {
 
 export function getFrontColor(rank: number): string {
   return FRONT_COLORS[rank] || '#64748b'; // Slate fallback for higher fronts
+}
+
+export const FRONT_SHAPES: Record<number, 'circle' | 'triangle' | 'square' | 'diamond' | 'star'> = {
+  1: 'circle',
+  2: 'triangle',
+  3: 'square',
+  4: 'diamond',
+  5: 'star',
+};
+
+export function getFrontShape(rank: number): 'circle' | 'triangle' | 'square' | 'diamond' | 'star' {
+  return FRONT_SHAPES[rank] || 'diamond';
 }
 
 export const ALL_SELECTABLE_OBJECTIVE_KEYS = [
@@ -116,10 +132,26 @@ export function getObjectiveShortName(objKey: string): string {
 }
 
 /**
- * Retrieves the descriptive axis label with unit and optimization direction.
+ * Retrieves the descriptive axis label with unit and optimization direction read from objective definitions.
  */
 export function getObjectiveAxisLabel(objKey: string, orientation: 'x' | 'y'): string {
-  const arrow = orientation === 'x' ? '[Maximize →]' : '[Maximize ↑]';
+  const registeredObjectives = [
+    OBJECTIVE_SOLUBILITY,
+    OBJECTIVE_MELTING_TEMPERATURE,
+    OBJECTIVE_MEAN_PLDDT,
+    OBJECTIVE_FIXED_ALIGNMENT_TM_SCORE,
+  ];
+  const matched = registeredObjectives.find((o) => o.name === objKey);
+  const direction = matched?.direction ?? 'maximize';
+  const dirWord = direction === 'minimize' ? 'Minimize' : 'Maximize';
+  const arrow =
+    direction === 'minimize'
+      ? orientation === 'x'
+        ? `[${dirWord} ←]`
+        : `[${dirWord} ↓]`
+      : orientation === 'x'
+        ? `[${dirWord} →]`
+        : `[${dirWord} ↑]`;
   switch (objKey) {
     case 'solubility':
       return `NetSolP Solubility Propensity ${arrow}`;
@@ -606,8 +638,8 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
                   name={rank === 1 ? 'Front 1 (Pareto Optimal)' : `Front ${rank}`}
                   data={items}
                   fill={getFrontColor(rank)}
-                  fillOpacity={0.75}
-                  shape="circle"
+                  fillOpacity={0.8}
+                  shape={getFrontShape(rank)}
                 />
               ))}
             </ScatterChart>

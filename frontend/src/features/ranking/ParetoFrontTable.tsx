@@ -19,18 +19,22 @@ import {
   Info,
   RotateCcw,
   AlertCircle,
+  Sparkles,
 } from 'lucide-react';
-import type { RankingCandidateOutput, ObjectiveDefinition } from '@/types/ranking';
+import type { RankingCandidateOutput, ObjectiveDefinition, ParetoRankingResponse } from '@/types/ranking';
 import {
   getObjectivesForProfile,
   getDefaultProfileId,
   getProfileById,
 } from '@/config/rankingProfiles';
+import WhyOptimalModal, { type WhyOptimalCandidateContext } from './WhyOptimalModal';
+import { getDirectionBadgeMeta } from './paretoTransparencyUtils';
 
 export interface ParetoFrontTableProps {
   candidates: RankingCandidateOutput[];
   generationId?: string;
   profileId?: string;
+  rankingData?: ParetoRankingResponse | null;
 }
 
 export type RegisteredObjectiveKey =
@@ -160,10 +164,12 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
   candidates,
   generationId,
   profileId,
+  rankingData,
 }) => {
   const [selectedFront, setSelectedFront] = useState<number | 'all'>('all');
   const [expandedCandidates, setExpandedCandidates] = useState<Set<string>>(new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [whyOptimalTarget, setWhyOptimalTarget] = useState<WhyOptimalCandidateContext | null>(null);
 
   // Sorting state
   const [sortField, setSortField] = useState<SortField>('default');
@@ -348,6 +354,7 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                 {objectives.map((obj) => {
                   const objKey = obj.name as RegisteredObjectiveKey;
                   const isSorted = sortField === objKey;
+                  const dirMeta = getDirectionBadgeMeta(obj.direction);
                   return (
                     <th key={obj.name} className="py-2.5 px-3 text-right">
                       <button
@@ -357,6 +364,9 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                         title={getObjectiveColumnTooltip(obj)}
                       >
                         <span>{getObjectiveColumnLabel(obj)}</span>
+                        <span className="text-[9px] font-mono text-emerald-700 normal-case">
+                          ({dirMeta.symbol})
+                        </span>
                         {isSorted ? (
                           sortDirection === 'desc' ? (
                             <ArrowDown className="h-3 w-3 text-indigo-600" />
@@ -372,7 +382,7 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                 })}
                 <th className="py-2.5 px-3">Occurrences</th>
                 <th className="py-2.5 px-3">Generators</th>
-                <th className="py-2.5 px-3">Detail</th>
+                <th className="py-2.5 px-3">Detail / Explain</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -490,21 +500,48 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                       </td>
 
                       <td className="py-2 px-3 whitespace-nowrap">
-                        {generationId ? (
-                          <Link
-                            to={buildCandidateExplorerUrl(candidate.candidate_id)}
-                            className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:text-indigo-800 font-medium"
-                            title={`Explore candidate ${candidate.candidate_id} in Candidate Explorer`}
-                          >
-                            Explorer
-                            <ExternalLink className="h-3 w-3" />
-                          </Link>
-                        ) : (
-                          <div className="flex items-center gap-1">
-                            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                            <span className="text-[11px] text-emerald-700 font-medium">Verified</span>
-                          </div>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {isOptimal && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setWhyOptimalTarget({
+                                  candidateId: candidate.candidate_id,
+                                  sourceModels: candidate.source_models,
+                                  paretoFront: 1,
+                                  paretoRank: candidate.pareto_rank ?? 1,
+                                  validationStatus:
+                                    candidate.eligibility_status === 'eligible'
+                                      ? 'Eligible (Verified)'
+                                      : candidate.eligibility_status,
+                                  occurrenceCount: candidate.occurrence_count,
+                                  rawObjectives: candidate.raw_objectives,
+                                })
+                              }
+                              className="h-6 px-2 text-[10px] gap-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              Why Optimal?
+                            </Button>
+                          )}
+                          {generationId ? (
+                            <Link
+                              to={buildCandidateExplorerUrl(candidate.candidate_id)}
+                              className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:text-indigo-800 font-medium"
+                              title={`View ${candidate.candidate_id} in Candidate Explorer`}
+                            >
+                              Explorer
+                              <ExternalLink className="h-3 w-3" />
+                            </Link>
+                          ) : (
+                            <div className="flex items-center gap-1">
+                              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                              <span className="text-[11px] text-emerald-700 font-medium">Verified</span>
+                            </div>
+                          )}
+                        </div>
                       </td>
                     </tr>
 
@@ -728,6 +765,16 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
           </div>
         </div>
       </CardContent>
+
+      <WhyOptimalModal
+        open={Boolean(whyOptimalTarget)}
+        onOpenChange={(open) => {
+          if (!open) setWhyOptimalTarget(null);
+        }}
+        candidate={whyOptimalTarget}
+        rankingData={rankingData}
+        selectedProfileId={effectiveProfileId}
+      />
     </Card>
   );
 };
