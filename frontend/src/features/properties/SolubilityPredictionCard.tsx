@@ -1,9 +1,5 @@
 import React from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import {
   Droplets,
   Loader2,
@@ -15,6 +11,11 @@ import {
 } from 'lucide-react';
 import { BatchPropertyPredictionResponse } from '@/types/api';
 import { predictSolubility } from '@/services/apiServices';
+import {
+  PropertyStatusBadge,
+  MockStatusBadge,
+  formatIsoTimestamp,
+} from './PropertyBadgeHelpers';
 
 interface SolubilityPredictionCardProps {
   generationId: string;
@@ -40,190 +41,225 @@ export const SolubilityPredictionCard: React.FC<SolubilityPredictionCardProps> =
     mutation.mutate(generationId);
   };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'completed':
-        return <Badge variant="success">Completed</Badge>;
-      case 'partially_completed':
-        return <Badge variant="warning">Partially Completed</Badge>;
-      case 'failed':
-        return <Badge variant="destructive">Failed</Badge>;
-      case 'no_eligible_candidates':
-        return <Badge variant="secondary">No Eligible Candidates</Badge>;
-      default:
-        return <Badge variant="outline">{status}</Badge>;
-    }
-  };
-
-  // Derive active summary from latestBatch or mutation data
   const activeBatch = mutation.data || latestBatch;
-
-  // Extract solubility items if present
   const solubilityItems = activeBatch?.items.filter((item) => item.solubility !== null) || [];
 
   return (
-    <Card className="border border-slate-200 shadow-sm bg-white">
-      <CardHeader className="pb-3 border-b border-slate-100">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-lg bg-cyan-100 flex items-center justify-center text-cyan-700">
-              <Droplets className="h-5 w-5" />
+    <section
+      aria-labelledby="netsolp-card-title"
+      className="flex flex-col overflow-hidden rounded-xl border border-slate-800/90 bg-[#0b1426]/95 shadow-lg shadow-slate-950/35"
+    >
+      {/* Header */}
+      <div className="border-b border-slate-800/80 bg-[#070e1d]/90 p-5 space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-cyan-500/35 bg-cyan-500/15 text-cyan-300">
+              <Droplets className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <CardTitle className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                Aqueous Solubility Prediction
-                <Badge variant="outline" className="text-[10px] font-mono text-cyan-700 border-cyan-200 bg-cyan-50">
-                  NetSolP 1.0.0
-                </Badge>
-              </CardTitle>
-              <CardDescription className="text-xs text-slate-500">
-                In silico continuous aqueous solubility propensity in <em>E. coli</em> [0.0, 1.0]
-              </CardDescription>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 id="netsolp-card-title" className="text-base font-semibold text-white">
+                  Aqueous Solubility Prediction
+                </h3>
+                <span className="rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-200">
+                  NetSolP Distilled
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Computational E. coli soluble expression propensity ([0.0, 1.0], dimensionless; higher is better).
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              onClick={handleRunPrediction}
-              disabled={mutation.isPending || !generationId || candidatesCount === 0}
-              className="gap-2 bg-cyan-600 hover:bg-cyan-700 text-white text-xs h-9 px-4 font-medium"
-            >
-              {mutation.isPending ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Running NetSolP...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Run NetSolP Prediction
-                </>
-              )}
-            </Button>
-          </div>
+          <button
+            type="button"
+            onClick={handleRunPrediction}
+            disabled={mutation.isPending || !generationId || candidatesCount === 0}
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+          >
+            {mutation.isPending ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <span>Running NetSolP...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Run NetSolP Prediction</span>
+              </>
+            )}
+          </button>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent className="pt-4 space-y-4">
-        {/* Execution Error Alert */}
-        {mutation.isError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle className="text-xs font-semibold">NetSolP Execution Failed</AlertTitle>
-            <AlertDescription className="text-xs mt-1">
-              {mutation.error instanceof Error
-                ? mutation.error.message
-                : 'An unexpected error occurred during solubility prediction.'}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* Predictor Overview Metadata */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200/80 text-xs">
-          <div>
-            <span className="text-slate-400 block text-[11px]">Execution Engine</span>
-            <span className="font-medium text-slate-700 flex items-center gap-1 mt-0.5">
-              <Cpu className="h-3 w-3 text-slate-500" />
-              NetSolP Distilled (CPU)
+      {/* Body */}
+      <div className="flex-1 p-5 space-y-4">
+        {mutation.isPending && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-3 rounded-lg border border-cyan-500/35 bg-cyan-950/25 p-3.5 text-xs text-cyan-100"
+          >
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-cyan-300 motion-reduce:animate-none" aria-hidden="true" />
+            <span>
+              Executing NetSolP Distilled CPU inference across {candidatesCount} candidate sequence(s)...
             </span>
           </div>
-          <div>
-            <span className="text-slate-400 block text-[11px]">Method Category</span>
-            <span className="font-mono text-slate-700 font-medium mt-0.5 block">computational_ml</span>
-          </div>
-          <div>
-            <span className="text-slate-400 block text-[11px]">Score Scale</span>
-            <span className="font-medium text-slate-700 mt-0.5 block">[0.0, 1.0] Continuous</span>
-          </div>
-          <div>
-            <span className="text-slate-400 block text-[11px]">Residue Limit</span>
-            <span className="font-medium text-slate-700 mt-0.5 block">&le; 1022 residues</span>
-          </div>
-        </div>
+        )}
 
-        {/* Latest Batch Execution Status Banner */}
+        {mutation.isError && (
+          <div
+            role="alert"
+            className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-950/35 p-3.5 text-xs text-red-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-red-200">NetSolP Execution Failed</p>
+              <p className="mt-0.5 text-red-100/90">
+                {mutation.error instanceof Error
+                  ? mutation.error.message
+                  : 'An unexpected error occurred during solubility prediction.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Scientific & Execution Metadata */}
+        <dl className="grid grid-cols-2 gap-3 rounded-lg border border-slate-800/80 bg-[#070e1d] p-3.5 text-xs sm:grid-cols-4">
+          <div>
+            <dt className="text-[11px] text-slate-400">Predictor &amp; Engine</dt>
+            <dd className="mt-0.5 flex items-center gap-1 font-medium text-white">
+              <Cpu className="h-3 w-3 text-cyan-400" aria-hidden="true" />
+              <span>NetSolP Distilled (Local CPU)</span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-slate-400">Input Policy</dt>
+            <dd className="mt-0.5 font-mono text-slate-200">Full canonical AA (1–1022)</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-slate-400">Scale &amp; Units</dt>
+            <dd className="mt-0.5 font-mono text-cyan-200">[0.0, 1.0] dimensionless</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-slate-400">Optimization Goal</dt>
+            <dd className="mt-0.5 font-medium text-emerald-300">Higher is better</dd>
+          </div>
+        </dl>
+
+        {/* Batch Result Summary */}
         {activeBatch && (
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-white shadow-xs space-y-2.5">
+          <div className="rounded-lg border border-slate-800/80 bg-[#070e1d] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-800">Batch Result:</span>
-                {getStatusBadge(activeBatch.status)}
+                <span className="text-xs font-semibold text-white">Solubility Cohort Status:</span>
+                <PropertyStatusBadge status={activeBatch.status} />
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                <Clock className="h-3 w-3" />
-                {activeBatch.timestamp ? new Date(activeBatch.timestamp).toLocaleTimeString() : 'Recent'}
-              </div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Clock className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                <span>{formatIsoTimestamp(activeBatch.timestamp)}</span>
+              </span>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 text-center pt-1 border-t border-slate-100">
-              <div className="p-2 rounded bg-slate-50">
-                <span className="text-[10px] text-slate-500 block uppercase tracking-wider">Total</span>
-                <span className="text-sm font-semibold text-slate-800">{activeBatch.total_candidates}</span>
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-800/80 pt-3 text-center sm:grid-cols-4">
+              <div className="rounded border border-slate-800 bg-[#040914] p-2">
+                <span className="block text-[10px] uppercase tracking-wider text-slate-400">Total</span>
+                <span className="font-mono text-sm font-bold text-white tabular-nums">
+                  {activeBatch.total_candidates}
+                </span>
               </div>
-              <div className="p-2 rounded bg-emerald-50">
-                <span className="text-[10px] text-emerald-600 block uppercase tracking-wider">Completed</span>
-                <span className="text-sm font-semibold text-emerald-700">{activeBatch.completed_candidates}</span>
+              <div className="rounded border border-emerald-500/25 bg-emerald-950/20 p-2">
+                <span className="block text-[10px] uppercase tracking-wider text-emerald-300">Completed</span>
+                <span className="font-mono text-sm font-bold text-emerald-200 tabular-nums">
+                  {activeBatch.completed_candidates}
+                </span>
               </div>
-              <div className="p-2 rounded bg-amber-50">
-                <span className="text-[10px] text-amber-600 block uppercase tracking-wider">Partial</span>
-                <span className="text-sm font-semibold text-amber-700">{activeBatch.partially_completed_candidates}</span>
+              <div className="rounded border border-amber-500/25 bg-amber-950/20 p-2">
+                <span className="block text-[10px] uppercase tracking-wider text-amber-300">Partial</span>
+                <span className="font-mono text-sm font-bold text-amber-200 tabular-nums">
+                  {activeBatch.partially_completed_candidates}
+                </span>
               </div>
-              <div className="p-2 rounded bg-red-50">
-                <span className="text-[10px] text-red-600 block uppercase tracking-wider">Failed</span>
-                <span className="text-sm font-semibold text-red-700">{activeBatch.failed_candidates}</span>
+              <div className="rounded border border-red-500/25 bg-red-950/20 p-2">
+                <span className="block text-[10px] uppercase tracking-wider text-red-300">Failed</span>
+                <span className="font-mono text-sm font-bold text-red-200 tabular-nums">
+                  {activeBatch.failed_candidates}
+                </span>
               </div>
             </div>
           </div>
         )}
 
-        {/* Individual Solubility Predictions Summary List */}
+        {/* Per-Candidate NetSolP List */}
         {solubilityItems.length > 0 && (
-          <div className="space-y-1.5">
-            <span className="text-xs font-semibold text-slate-700 block">
-              Recent Solubility Predictions ({solubilityItems.length})
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-slate-200">
+              Candidate NetSolP Results ({solubilityItems.length})
             </span>
-            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1 divide-y divide-slate-100">
+            <div className="max-h-56 divide-y divide-slate-800/80 overflow-y-auto rounded-lg border border-slate-800 bg-[#040914] px-3 py-1">
               {solubilityItems.map((item) => {
                 const sol = item.solubility;
                 if (!sol) return null;
-                const auxUsability =
-                  sol.provenance && typeof sol.provenance === 'object' && 'metadata' in sol.provenance
-                    ? (sol.provenance.metadata as Record<string, unknown>)?.auxiliary_usability
+
+                const metaObj =
+                  sol.provenance &&
+                  typeof sol.provenance === 'object' &&
+                  'metadata' in sol.provenance &&
+                  sol.provenance.metadata &&
+                  typeof sol.provenance.metadata === 'object'
+                    ? (sol.provenance.metadata as Record<string, unknown>)
                     : null;
+                const auxUsability = metaObj?.auxiliary_usability;
 
                 return (
-                  <div key={item.candidate_id} className="pt-1.5 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] text-slate-700 font-medium">
-                        {item.candidate_id.length > 18 ? `${item.candidate_id.slice(0, 18)}...` : item.candidate_id}
-                      </span>
-                      {sol.status === 'predicted' ? (
-                        <Badge variant="outline" className="text-[10px] border-emerald-300 text-emerald-700 bg-emerald-50/50">
-                          predicted
-                        </Badge>
-                      ) : sol.status === 'skipped' ? (
-                        <Badge variant="outline" className="text-[10px] border-amber-300 text-amber-700 bg-amber-50/50">
-                          skipped
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-[10px] border-red-300 text-red-700 bg-red-50/50">
-                          failed
-                        </Badge>
-                      )}
+                  <div key={item.candidate_id} className="py-2.5 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <code className="truncate font-mono text-[11px] font-semibold text-cyan-200" title={item.candidate_id}>
+                          {item.candidate_id}
+                        </code>
+                        <PropertyStatusBadge status={sol.status} />
+                        <MockStatusBadge isMock={sol.is_mock} />
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        {typeof auxUsability === 'number' && Number.isFinite(auxUsability) && (
+                          <span className="font-mono text-[11px] text-slate-400" title="NetSolP auxiliary usability head">
+                            Usability: {auxUsability.toFixed(4)}
+                          </span>
+                        )}
+                        <span
+                          className="font-mono text-xs font-bold text-white tabular-nums"
+                          title={
+                            sol.status === 'predicted' && sol.raw_score !== null
+                              ? String(sol.raw_score)
+                              : 'Unavailable'
+                          }
+                        >
+                          {sol.status === 'predicted' && sol.raw_score !== null && Number.isFinite(sol.raw_score)
+                            ? sol.raw_score.toFixed(4)
+                            : 'N/A'}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      {typeof auxUsability === 'number' && Number.isFinite(auxUsability) && (
-                        <span className="text-[11px] text-slate-400" title="Auxiliary usability score">
-                          Usability: {(auxUsability * 100).toFixed(1)}%
-                        </span>
-                      )}
-                      <span className="font-mono font-semibold text-cyan-800">
-                        {sol.raw_score !== null && Number.isFinite(sol.raw_score)
-                          ? sol.raw_score.toFixed(4)
-                          : '—'}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                      <span>
+                        {sol.predictor_name} v{sol.predictor_version}
                       </span>
+                      <span>{formatIsoTimestamp(sol.predicted_at)}</span>
                     </div>
+
+                    {sol.error_message && (
+                      <p className="rounded border border-red-500/35 bg-red-950/35 px-2 py-1 text-[11px] text-red-200">
+                        {sol.error_message}
+                      </p>
+                    )}
+                    {sol.skip_reason && (
+                      <p className="rounded border border-amber-500/35 bg-amber-950/30 px-2 py-1 text-[11px] text-amber-200">
+                        {sol.skip_reason}
+                      </p>
+                    )}
                   </div>
                 );
               })}
@@ -231,14 +267,14 @@ export const SolubilityPredictionCard: React.FC<SolubilityPredictionCardProps> =
           </div>
         )}
 
-        {/* Scientific Interpretation Safeguard Notice */}
-        <div className="p-2.5 rounded-md bg-cyan-50/60 border border-cyan-100 text-[11px] text-cyan-900 flex items-start gap-2">
-          <Info className="h-4 w-4 text-cyan-600 shrink-0 mt-0.5" />
+        {/* Scientific Safeguard Note */}
+        <div className="flex items-start gap-2.5 rounded-lg border border-cyan-500/25 bg-cyan-950/20 p-3 text-[11px] text-slate-300">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
           <p className="leading-relaxed">
-            <strong>Scientific Note:</strong> NetSolP predicts relative aqueous solubility propensity in <em>E. coli</em> overexpression on a continuous [0.0, 1.0] scale. No universal biological cutoffs (such as 0.5 or 0.7) are hardcoded. Scores represent in silico computational estimates and do not guarantee wet-lab soluble expression or folded yield.
+            <strong className="text-cyan-200">Scientific Interpretation:</strong> NetSolP outputs a computational estimate of E. coli aqueous solubility propensity on a continuous [0.0, 1.0] dimensionless scale (not an experimental solubility assay). No universal biological threshold (such as 0.5 or 0.7) is enforced.
           </p>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 };

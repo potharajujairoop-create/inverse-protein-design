@@ -2,10 +2,6 @@ import React, { useState } from 'react';
 import { useLocation, Link, useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import PageContainer from '@/components/layout/PageContainer';
-import { Card, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import {
   ProcessedStructureResponse,
   BaselineGenerationResponse,
@@ -23,169 +19,269 @@ import {
   ArrowLeft,
   RotateCcw,
   Sparkles,
-  Layers,
+  Dna,
+  CheckCircle2,
   FlaskConical,
+  BarChart3,
 } from 'lucide-react';
 
 export const GenerationPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // Retrieve preprocessed structure from navigation route state
   const structure = (location.state as { structure?: ProcessedStructureResponse } | null)?.structure;
-
-  // Store completed generation response in memory
   const [generationResult, setGenerationResult] = useState<BaselineGenerationResponse | null>(null);
 
-  // TanStack Query mutation for synchronous baseline generation
-  const mutation = useMutation<
-    BaselineGenerationResponse,
-    Error,
-    { num_sequences_per_model: number; temperature: number; seed?: number }
-  >({
-    mutationFn: async (params) => {
-      if (!structure) {
-        throw new Error('No preprocessed structure loaded. Please return to Structure Intake.');
-      }
-
-      const requestPayload: BaselineGenerationRequest = {
-        structure_id: structure.structure_id,
-        selected_chain_id: structure.selected_chain,
-        model_index: structure.model_id,
-        num_sequences_per_model: params.num_sequences_per_model,
-        temperature: params.temperature,
-        seed: params.seed,
-      };
-
-      return await generateBaseline(requestPayload);
-    },
+  const mutation = useMutation({
+    mutationFn: (payload: BaselineGenerationRequest) => generateBaseline(payload),
     onSuccess: (data) => {
       setGenerationResult(data);
     },
   });
 
-  const handleLaunchGeneration = (params: {
+  const handleGenerate = (params: {
     num_sequences_per_model: number;
     temperature: number;
     seed?: number;
   }) => {
-    mutation.mutate(params);
+    if (!structure) return;
+
+    const requestPayload: BaselineGenerationRequest = {
+      structure_id: structure.structure_id,
+      selected_chain_id: structure.selected_chain,
+      model_index: structure.model_id,
+      num_sequences_per_model: params.num_sequences_per_model,
+      temperature: params.temperature,
+      seed: params.seed,
+    };
+
+    mutation.mutate(requestPayload);
   };
 
-  const handleResetGeneration = () => {
-    setGenerationResult(null);
+  const handleResetRun = () => {
     mutation.reset();
+    setGenerationResult(null);
   };
+
+  const workflowSteps = [
+    {
+      index: '01',
+      title: 'Load Target Structure',
+      state: structure ? 'done' : 'current',
+      caption: structure
+        ? `${structure.structure_id} · Chain ${structure.selected_chain}`
+        : 'Select & preprocess PDB/mmCIF',
+    },
+    {
+      index: '02',
+      title: 'Configure Tri-Model Sampling',
+      state: generationResult ? 'done' : structure ? 'current' : 'pending',
+      caption: generationResult
+        ? `${generationResult.total_candidates_generated} raw outputs`
+        : 'Temperature, count & optional seed',
+    },
+    {
+      index: '03',
+      title: 'Inspect Generated Candidates',
+      state: generationResult ? 'done' : 'pending',
+      caption: generationResult
+        ? `${generationResult.unique_candidates_count} unique candidates ready`
+        : 'Telemetry, filtering & provenance',
+    },
+  ] as const;
 
   return (
     <PageContainer
-      title="Multi-Model Sequence Generation"
-      description="Orchestrate ProteinSolver, ProteinMPNN, and ESM-IF1 baseline generators with customizable sampling temperatures and position constraints."
-      badge={<Badge variant="outline">Stage 02</Badge>}
+      surface="dark"
+      className="max-w-[1600px] space-y-6"
+      title="Sequence Generation"
+      description="Execute sequential baseline inverse-folding design across ProteinSolver, ProteinMPNN, and ESM-IF1 with customizable sampling temperatures and optional deterministic seeds."
+      badge={
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200">
+          <Cpu className="h-3 w-3 text-cyan-300" aria-hidden="true" />
+          <span>Multi-Model Orchestration</span>
+        </span>
+      }
       actions={
-        structure && (
-          <div className="flex items-center gap-2">
-            <Link to="/structure">
-              <Button variant="outline" size="sm" className="gap-1.5 text-xs text-slate-600 hover:text-slate-900">
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Structure Intake
-              </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {structure && (
+            <Link
+              to="/structure"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0b1426] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#040914]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Change Target Structure</span>
             </Link>
-            {generationResult && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleResetGeneration}
-                className="gap-1.5 text-xs text-slate-600 hover:text-slate-900"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                New Generation Run
-              </Button>
-            )}
-          </div>
-        )
+          )}
+          {generationResult && (
+            <button
+              type="button"
+              onClick={handleResetRun}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#040914]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>New Generation Run</span>
+            </button>
+          )}
+        </div>
       }
     >
-      {/* 1. Empty State if no preprocessed structure is in route state */}
-      {!structure ? (
-        <div className="space-y-6">
-          <Alert variant="warning">
-            <Cpu className="h-4 w-4" />
-            <AlertTitle>Preprocessed Target Structure Required</AlertTitle>
-            <AlertDescription className="text-xs space-y-1">
-              <p>
-                Baseline sequence generation requires 3D backbone coordinate extraction and model compatibility
-                verification from a target PDB structure. No preprocessed structure was found in the current session.
-              </p>
-            </AlertDescription>
-          </Alert>
+      {/* Workflow Progress Stepper */}
+      <nav aria-label="Sequence generation workflow progress">
+        <ol className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {workflowSteps.map((step) => {
+            const isDone = step.state === 'done';
+            const isCurrent = step.state === 'current';
 
-          <Card className="border-dashed border-2 bg-slate-50/50">
-            <CardContent className="flex flex-col items-center justify-center p-12 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-blue-100 text-blue-600 mb-4">
-                <FlaskConical className="h-7 w-7" />
-              </div>
-              <h3 className="text-base font-semibold text-slate-900">No Target Structure Loaded</h3>
-              <p className="text-xs text-slate-500 max-w-md mt-1 mb-5 leading-relaxed">
-                Please upload a PDB coordinate file, select the target chain, and execute preprocessing to generate
-                backbone coordinates before configuring sequence generation.
-              </p>
-              <Button
-                onClick={() => navigate('/structure')}
-                className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4"
+            return (
+              <li
+                key={step.index}
+                aria-current={isCurrent ? 'step' : undefined}
+                className={`flex items-center gap-3 rounded-xl border px-4 py-3 transition-colors ${
+                  isDone
+                    ? 'border-emerald-500/35 bg-emerald-950/20'
+                    : isCurrent
+                      ? 'border-cyan-500/45 bg-[#0b1426] shadow-sm shadow-cyan-950/30'
+                      : 'border-slate-800/80 bg-[#070e1d]/80 opacity-75'
+                }`}
               >
-                <ArrowLeft className="h-4 w-4" />
-                Go to Structure Intake & Preprocessing
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
+                <div
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-bold ${
+                    isDone
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : isCurrent
+                        ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200'
+                        : 'border-slate-700 bg-slate-800/70 text-slate-400'
+                  }`}
+                >
+                  {isDone ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  ) : (
+                    step.index
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p
+                    className={`truncate text-xs font-semibold ${
+                      isDone
+                        ? 'text-emerald-200'
+                        : isCurrent
+                          ? 'text-white'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {step.title}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-400">{step.caption}</p>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      </nav>
+
+      {/* Guardrails: No Structure Loaded */}
+      {!structure ? (
+        <section
+          aria-labelledby="no-structure-heading"
+          className="rounded-xl border border-slate-800/90 bg-[#0b1426]/95 px-6 py-12 text-center shadow-lg shadow-slate-950/35 sm:px-10 sm:py-14"
+        >
+          <div className="mx-auto flex max-w-lg flex-col items-center space-y-4">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-500/35 bg-cyan-500/10 text-cyan-300">
+              <Dna className="h-7 w-7" aria-hidden="true" />
+            </div>
+            <h2 id="no-structure-heading" className="text-lg font-bold text-white sm:text-xl">
+              No Target Structure Loaded
+            </h2>
+            <p className="text-sm leading-relaxed text-slate-300">
+              Sequence generation requires a parsed backbone structure, selected chain identifier, and model compatibility metadata. Upload and preprocess a target protein in Structure Intake before starting baseline sampling.
+            </p>
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                to="/structure"
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1426]"
+              >
+                <span>Proceed to Structure Intake</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-700/80 bg-[#070e1d] px-4 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <span>Back to Landing</span>
+              </button>
+            </div>
+          </div>
+        </section>
       ) : (
         <div className="space-y-6">
-          {/* Scientific Context Callout */}
-          <Alert variant="info">
-            <Cpu className="h-4 w-4" />
-            <AlertTitle>Tri-Model Baseline Inverse Folding</AlertTitle>
-            <AlertDescription className="text-xs space-y-1">
-              <p>
-                Executes all three baseline generators sequentially in a single verified pipeline. Native scoring metrics
-                (ProteinMPNN NLL/recovery, ProteinSolver pseudo-perplexity, ESM-IF1 log-likelihoods) are preserved, and
-                candidates are automatically deduplicated by sequence SHA-256.
+          {/* Orchestration Notice */}
+          <div
+            role="note"
+            className="flex flex-col gap-2.5 rounded-xl border border-cyan-500/30 bg-cyan-950/20 px-4 py-3.5 text-xs text-cyan-100 sm:flex-row sm:items-start sm:gap-3"
+          >
+            <Cpu className="mt-0.5 h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold text-cyan-200">
+                Sequential Tri-Model Baseline Design Pipeline
               </p>
-            </AlertDescription>
-          </Alert>
+              <p className="leading-relaxed text-slate-300">
+                Baseline generation executes ProteinSolver, ProteinMPNN, and ESM-IF1 sequentially against Chain{' '}
+                <span className="font-mono font-semibold text-white">{structure.selected_chain}</span>{' '}
+                of{' '}
+                <span className="font-mono font-semibold text-cyan-200">{structure.structure_id}</span>.{' '}
+                Outputs are validated, deduplicated, and preserved with full native scores and parameter provenance.
+              </p>
+            </div>
+          </div>
 
-          {/* 1. Generation Parameters Configuration Form */}
-          <GenerationConfigCard
-            structure={structure}
-            onSubmit={handleLaunchGeneration}
-            isGenerating={mutation.isPending}
-            error={mutation.error}
-          />
+          {/* 1. Configuration Phase */}
+          {!generationResult && (
+            <GenerationConfigCard
+              structure={structure}
+              onSubmit={handleGenerate}
+              isGenerating={mutation.isPending}
+              error={mutation.error}
+            />
+          )}
 
-          {/* 2. Generation Results & Telemetry */}
+          {/* 2. & 3. Results View */}
           {generationResult && (
-            <>
+            <div className="space-y-6">
               <GenerationSummaryCard data={generationResult} />
 
-              {/* 3. Candidate Explorer */}
               <CandidateExplorerCard
                 candidates={generationResult.candidates}
                 targetSequence={generationResult.target_sequence}
               />
 
-              {/* Downstream Workflow Navigation Bar */}
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-lg border border-blue-200 bg-blue-50/60">
-                <div>
-                  <h4 className="text-sm font-semibold text-blue-900">
-                    Baseline Generation Complete ({generationResult.unique_candidates_count} Unique Candidates)
-                  </h4>
-                  <p className="text-xs text-blue-700 mt-0.5">
-                    Candidate sequences are ready for physicochemical property prediction and candidate sequence evaluation.
-                  </p>
+              {/* Downstream Handoff Navigation */}
+              <section
+                aria-labelledby="downstream-handoff-title"
+                className="flex flex-col gap-4 rounded-xl border border-teal-500/35 bg-gradient-to-r from-[#0b1426] via-[#071526] to-[#081c2b] p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-teal-400/35 bg-teal-500/15 text-teal-300">
+                    <Sparkles className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 id="downstream-handoff-title" className="text-sm font-bold text-white sm:text-base">
+                      Ready for Downstream Evaluation & Pareto Ranking
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-300">
+                      Carry all{' '}
+                      <span className="font-mono font-semibold text-cyan-200">
+                        {generationResult.candidates.length}
+                      </span>{' '}
+                      generated candidates from run{' '}
+                      <span className="font-mono text-slate-200">{generationResult.generation_id}</span>{' '}
+                      into biophysical property profiling or multi-objective candidate ranking.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
                   <Link
                     to="/properties"
                     state={{
@@ -194,12 +290,11 @@ export const GenerationPage: React.FC = () => {
                       targetSequence: generationResult.target_sequence,
                       generationId: generationResult.generation_id,
                     }}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-cyan-500/40 bg-[#0b1426] px-4 py-2 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                   >
-                    <Button className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Proceed to Property Prediction
-                      <ArrowRight className="h-4 w-4" />
-                    </Button>
+                    <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Proceed to Property Analysis</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </Link>
 
                   <Link
@@ -210,15 +305,15 @@ export const GenerationPage: React.FC = () => {
                       targetSequence: generationResult.target_sequence,
                       generationId: generationResult.generation_id,
                     }}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                   >
-                    <Button variant="outline" className="gap-1.5 text-xs h-9 px-3.5 text-blue-800 border-blue-300 hover:bg-blue-100/60">
-                      <Layers className="h-3.5 w-3.5" />
-                      Candidate Evaluation
-                    </Button>
+                    <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Explore & Rank Candidates</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </Link>
                 </div>
-              </div>
-            </>
+              </section>
+            </div>
           )}
         </div>
       )}

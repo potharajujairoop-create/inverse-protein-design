@@ -1,32 +1,25 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import {
-  Upload,
-  FileArchive,
   AlertCircle,
   AlertTriangle,
-  Loader2,
-  RefreshCw,
-  X,
-  ShieldCheck,
+  Check,
   ChevronDown,
   ChevronRight,
   Database,
-  Check,
+  FileArchive,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Upload,
+  X,
 } from 'lucide-react';
-import {
-  ColabImportResponse,
+import { getColabPredictionStatus, importColabResults } from '@/services/apiServices';
+import type {
   ColabImportItemResult,
+  ColabImportResponse,
   ColabPredictionStatusResponse,
 } from '@/types/api';
-import {
-  importColabResults,
-  getColabPredictionStatus,
-} from '@/services/apiServices';
 
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB backend limit
 
@@ -48,7 +41,14 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
   const [filterStatus, setFilterStatus] = useState<'all' | 'imported' | 'failed' | 'skipped'>('all');
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
 
-  // 1. Prediction & Ingestion Status Query
+  useEffect(() => {
+    setSelectedFile(null);
+    setFileValidationError(null);
+    setImportResult(null);
+    setFilterStatus('all');
+    setExpandedItemId(null);
+  }, [generationId]);
+
   const {
     data: predictionStatus,
     isFetching: isFetchingStatus,
@@ -66,7 +66,6 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
     staleTime: 30000,
   });
 
-  // 2. Colab Results ZIP Import Mutation
   const importMutation = useMutation<ColabImportResponse, Error, File>({
     mutationFn: async (file: File) => {
       if (!generationId || !generationId.trim()) {
@@ -81,7 +80,6 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
-      // Invalidate and refresh status query
       queryClient.invalidateQueries({ queryKey: ['colabPredictionStatus', generationId] });
       if (onImportSuccess) {
         onImportSuccess(data);
@@ -89,14 +87,12 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
     },
   });
 
-  // Validate and handle file selection
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) {
       return;
     }
 
-    // 1. Enforce ZIP format
     if (!file.name.toLowerCase().endsWith('.zip')) {
       setFileValidationError('Selected file must be a ZIP archive (.zip).');
       setSelectedFile(null);
@@ -104,15 +100,13 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
       return;
     }
 
-    // 2. Reject empty files
     if (file.size === 0) {
-      setFileValidationError('Selected file is empty (0 bytes). Please select a valid results ZIP.');
+      setFileValidationError('Selected file is empty (0 bytes). Select a valid results ZIP.');
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
-    // 3. Enforce 50 MB upload limit
     if (file.size > MAX_FILE_SIZE_BYTES) {
       const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
       setFileValidationError(
@@ -152,7 +146,6 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
-  // Compute reliable pending count if operands are valid, finite, non-negative numbers and consistent
   const pendingCount: number | null = (() => {
     if (!predictionStatus) return null;
     const total = predictionStatus.total_candidates;
@@ -175,7 +168,6 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
 
     const resolved = predicted + failed;
     if (resolved > total) {
-      // Inconsistent backend data (resolved exceeds total): do not silently clamp to zero
       return null;
     }
 
@@ -184,7 +176,6 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
 
   const isImporting = importMutation.isPending;
 
-  // Filter items for display
   const filteredItems: ColabImportItemResult[] = importResult
     ? importResult.items.filter((item) => {
         if (filterStatus === 'all') return true;
@@ -193,258 +184,343 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
     : [];
 
   return (
-    <Card className="border-indigo-100 bg-white shadow-xs">
-      <CardHeader className="pb-3 border-b border-slate-100">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-100">
-              <Upload className="h-5 w-5" />
+    <section
+      aria-labelledby="colab-import-heading"
+      className="rounded-xl border border-slate-800 bg-[#0b1426] shadow-lg overflow-hidden"
+    >
+      {/* Header */}
+      <div className="border-b border-slate-800/90 bg-[#070e1d] px-5 py-4 sm:px-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-teal-500/30 bg-teal-950/45 text-teal-300">
+              <Upload className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <CardTitle className="text-base font-semibold text-slate-900">
-                  ESMFold 3D Structure Ingestion & Import (Colab Batch)
-                </CardTitle>
-                <Badge variant="outline" className="text-[10px] border-indigo-200 text-indigo-700 bg-indigo-50/50">
-                  Stage 05 – Step 4H-2B
-                </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="colab-import-heading" className="text-base font-semibold text-white">
+                  2. Import ESMFold Predicted Structures (Colab ZIP)
+                </h2>
+                <span className="rounded-full border border-teal-500/30 bg-teal-950/40 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-teal-300">
+                  Step 2 · Structure Ingestion
+                </span>
               </div>
-              <CardDescription className="text-xs text-slate-500 mt-0.5">
-                Ingest predicted 3D PDB structures from your Google Colab results ZIP package into SQLite BLOB storage.
-              </CardDescription>
+              <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                Upload the external Google Colab results ZIP archive. Predicted PDB files are stored
+                on managed backend disk storage while SHA-256 digests and canonical pLDDT [0–100]
+                metadata persist in SQLite.
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetchStatus()}
-              disabled={isFetchingStatus || !generationId.trim()}
-              className="gap-1.5 text-xs text-slate-700 border-slate-300 hover:bg-slate-100 h-8"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 text-slate-600 ${isFetchingStatus ? 'animate-spin' : ''}`} />
-              Refresh Status
-            </Button>
-          </div>
+          <button
+            type="button"
+            onClick={() => refetchStatus()}
+            disabled={isFetchingStatus || !generationId.trim()}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 self-start rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 text-cyan-400 ${
+                isFetchingStatus ? 'animate-spin motion-reduce:animate-none' : ''
+              }`}
+              aria-hidden="true"
+            />
+            <span>Refresh Status</span>
+          </button>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent className="pt-4 space-y-4">
-        {/* Status Section: Current Generation Structure Prediction Counts */}
+      <div className="p-5 sm:p-6 space-y-4">
+        {/* Prediction Status Strip */}
         {predictionStatus && (
-          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#070e1d] px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+          >
             <div className="flex items-center gap-2">
-              <span className="text-slate-500 font-medium">Batch Import State:</span>
-              <Badge
-                variant={
+              <span className="font-medium text-slate-400">Batch Import State:</span>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
                   predictionStatus.status === 'fully_imported'
-                    ? 'default'
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
                     : predictionStatus.status === 'partially_imported'
-                    ? 'outline'
-                    : 'secondary'
-                }
-                className="capitalize text-[11px]"
+                    ? 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-300'
+                }`}
               >
                 {predictionStatus.status.replace('_', ' ')}
-              </Badge>
+              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-slate-600">
-              <div>
-                Total Candidates: <strong className="font-mono text-slate-800">{predictionStatus.total_candidates}</strong>
-              </div>
-              <div>
-                Predicted: <strong className="font-mono text-emerald-700">{predictionStatus.structures_predicted}</strong>
-              </div>
-              <div>
-                Failed: <strong className={`font-mono ${predictionStatus.structures_failed > 0 ? 'text-rose-700' : 'text-slate-600'}`}>{predictionStatus.structures_failed}</strong>
-              </div>
+            <div className="flex flex-wrap items-center gap-4 text-slate-300">
+              <span>
+                Total:{' '}
+                <strong className="font-mono text-white">{predictionStatus.total_candidates}</strong>
+              </span>
+              <span>
+                Imported:{' '}
+                <strong className="font-mono text-emerald-300">
+                  {predictionStatus.structures_predicted}
+                </strong>
+              </span>
+              <span>
+                Failed:{' '}
+                <strong
+                  className={`font-mono ${
+                    predictionStatus.structures_failed > 0 ? 'text-rose-300' : 'text-slate-300'
+                  }`}
+                >
+                  {predictionStatus.structures_failed}
+                </strong>
+              </span>
               {pendingCount !== null && (
-                <div>
-                  Pending: <strong className="font-mono text-slate-700">{pendingCount}</strong>
-                </div>
+                <span>
+                  Pending: <strong className="font-mono text-cyan-200">{pendingCount}</strong>
+                </span>
               )}
             </div>
           </div>
         )}
 
         {statusError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle>Status Retrieval Warning</AlertTitle>
-            <AlertDescription className="text-xs mt-1">
-              Could not retrieve structure prediction status: {statusError.message}
-            </AlertDescription>
-          </Alert>
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-rose-200">Status Retrieval Warning</p>
+              <p className="mt-1 text-rose-200/90">
+                Could not retrieve structure prediction status: {statusError.message}
+              </p>
+            </div>
+          </div>
         )}
 
-        {/* Upload Selection Zone */}
+        {/* Accessible Keyboard-Focusable Upload Zone */}
         <div className="space-y-3">
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleFileChange}
-            accept=".zip,application/zip"
-            className="hidden"
-          />
-
           {!selectedFile ? (
-            <div
-              onClick={() => fileInputRef.current?.click()}
-              className="p-6 rounded-lg border-2 border-dashed border-slate-300 hover:border-indigo-400 bg-slate-50/50 hover:bg-indigo-50/20 transition-colors flex flex-col items-center justify-center text-center cursor-pointer space-y-2"
+            <label
+              htmlFor="colab-pdb-zip-upload"
+              className="flex cursor-pointer flex-col items-center justify-center space-y-2 rounded-xl border-2 border-dashed border-slate-700 bg-[#070e1d] p-6 text-center transition-colors hover:border-cyan-500/60 hover:bg-[#091529] focus-within:border-cyan-400 focus-within:ring-2 focus-within:ring-cyan-400 focus-within:ring-offset-2 focus-within:ring-offset-[#0b1426]"
             >
-              <div className="p-2.5 rounded-full bg-indigo-50 text-indigo-600">
-                <FileArchive className="h-6 w-6" />
+              <input
+                id="colab-pdb-zip-upload"
+                ref={fileInputRef}
+                type="file"
+                onChange={handleFileChange}
+                accept=".zip,application/zip"
+                aria-describedby="colab-zip-upload-hint"
+                className="sr-only"
+              />
+              <div className="flex h-11 w-11 items-center justify-center rounded-full border border-cyan-500/30 bg-cyan-950/45 text-cyan-300">
+                <FileArchive className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
-                <p className="text-xs font-semibold text-slate-800">
+                <span className="block text-xs font-semibold text-white">
                   Select Colab ESMFold Results ZIP Archive
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Click or drag and drop your predicted structures ZIP package here (maximum 50 MB).
-                </p>
+                </span>
+                <span id="colab-zip-upload-hint" className="mt-1 block text-[11px] text-slate-400">
+                  Press Enter/Space or click to choose a <code className="font-mono text-cyan-200">.zip</code>{' '}
+                  archive from Google Colab (maximum 50 MB).
+                </span>
               </div>
-            </div>
+            </label>
           ) : (
-            <div className="p-3.5 rounded-lg border border-indigo-200 bg-indigo-50/40 flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2.5 truncate">
-                <FileArchive className="h-5 w-5 text-indigo-600 shrink-0" />
-                <div className="truncate">
-                  <div className="font-medium text-slate-900 truncate" title={selectedFile.name}>
+            <div className="flex flex-col gap-3 rounded-xl border border-cyan-500/40 bg-cyan-950/25 p-4 text-xs sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <FileArchive className="h-5 w-5 shrink-0 text-cyan-400" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="truncate font-mono font-semibold text-white" title={selectedFile.name}>
                     {selectedFile.name}
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
+                  <div className="mt-0.5 text-[11px] text-slate-300">
                     File size: {formatFileSize(selectedFile.size)}
                   </div>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <Button
+                <button
+                  type="button"
                   onClick={handleImportSubmit}
                   disabled={isImporting || !generationId.trim()}
-                  className="gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-8 px-3"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-teal-400/40 bg-gradient-to-r from-cyan-600 to-teal-600 px-4 py-1.5 text-xs font-semibold text-white transition-all hover:from-cyan-500 hover:to-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isImporting ? (
                     <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Importing & Validating...
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                        aria-hidden="true"
+                      />
+                      <span>Importing &amp; Validating...</span>
                     </>
                   ) : (
                     <>
-                      <Upload className="h-3.5 w-3.5" />
-                      Import Results
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Import Results</span>
                     </>
                   )}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
+                </button>
+                <button
+                  type="button"
                   onClick={handleClearSelectedFile}
                   disabled={isImporting}
-                  className="h-8 w-8 p-0 text-slate-400 hover:text-slate-700"
+                  aria-label="Clear selected ZIP archive"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 transition-colors hover:border-slate-500 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:opacity-50"
                 >
-                  <X className="h-4 w-4" />
-                </Button>
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
             </div>
           )}
 
-          {/* File Validation Error */}
-          {fileValidationError && (
-            <Alert variant="destructive">
-              <AlertTriangle className="h-4 w-4" />
-              <AlertTitle>Invalid Archive File</AlertTitle>
-              <AlertDescription className="text-xs mt-1">{fileValidationError}</AlertDescription>
-            </Alert>
+          {isImporting && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-3.5 py-2.5 text-xs text-cyan-200"
+            >
+              <Loader2
+                className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span>
+                Streaming archive, verifying SHA-256 digests, and validating PDB chains &amp; pLDDT scale...
+              </span>
+            </div>
           )}
 
-          {/* Import Mutation Error */}
+          {fileValidationError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-100"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+              <div>
+                <p className="font-semibold text-rose-200">Invalid Archive File</p>
+                <p className="mt-1 text-rose-200/90">{fileValidationError}</p>
+              </div>
+            </div>
+          )}
+
           {importMutation.isError && (
-            <Alert variant="destructive">
-              <AlertCircle className="h-4 w-4" />
-              <AlertTitle>Structure Ingestion Failed</AlertTitle>
-              <AlertDescription className="text-xs mt-1">
-                {importMutation.error.message || 'Server rejected the uploaded ZIP archive or failed to extract coordinates.'}
-              </AlertDescription>
-            </Alert>
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-100"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+              <div>
+                <p className="font-semibold text-rose-200">Structure Ingestion Failed</p>
+                <p className="mt-1 text-rose-200/90">
+                  {importMutation.error.message ||
+                    'Server rejected the uploaded ZIP archive or failed to extract coordinates.'}
+                </p>
+              </div>
+            </div>
           )}
         </div>
 
-        {/* State C: Import Completed - Response Presentation */}
+        {/* Import Outcomes */}
         {importResult && (
-          <div className="space-y-4 pt-2 border-t border-slate-100">
-            {/* Metadata Summary Banner */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+          <div className="space-y-4 border-t border-slate-800 pt-4">
+            <div
+              role="status"
+              aria-live="polite"
+              className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-[#070e1d] p-3.5 text-xs sm:grid-cols-3 lg:grid-cols-6"
+            >
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Batch ID</span>
-                <span className="font-mono font-medium text-slate-800 truncate block mt-0.5" title={importResult.batch_id}>
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Batch ID
+                </span>
+                <span
+                  className="mt-1 block truncate font-mono font-medium text-white"
+                  title={importResult.batch_id}
+                >
                   {importResult.batch_id}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Outcome</span>
-                <Badge
-                  variant={
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Outcome
+                </span>
+                <span
+                  className={`mt-1 inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${
                     importResult.status === 'completed'
-                      ? 'default'
+                      ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
                       : importResult.status === 'partially_completed'
-                      ? 'outline'
-                      : 'destructive'
-                  }
-                  className="capitalize text-[10px] mt-0.5"
+                      ? 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                      : 'border-rose-500/40 bg-rose-950/40 text-rose-300'
+                  }`}
                 >
                   {importResult.status.replace('_', ' ')}
-                </Badge>
+                </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Archive Entries</span>
-                <span className="font-mono font-medium text-slate-800 block mt-0.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Archive Entries
+                </span>
+                <span className="mt-1 block font-mono font-medium text-white">
                   {importResult.total_candidates_in_archive}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Imported</span>
-                <span className="font-mono font-semibold text-emerald-700 block mt-0.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Imported
+                </span>
+                <span className="mt-1 block font-mono font-semibold text-emerald-300">
                   {importResult.imported_count}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Failed</span>
-                <span className={`font-mono font-semibold block mt-0.5 ${importResult.failed_count > 0 ? 'text-rose-700' : 'text-slate-600'}`}>
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Failed
+                </span>
+                <span
+                  className={`mt-1 block font-mono font-semibold ${
+                    importResult.failed_count > 0 ? 'text-rose-300' : 'text-slate-300'
+                  }`}
+                >
                   {importResult.failed_count}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Skipped</span>
-                <span className="font-mono text-slate-600 block mt-0.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Skipped
+                </span>
+                <span className="mt-1 block font-mono text-slate-300">
                   {importResult.skipped_count}
                 </span>
               </div>
             </div>
 
-            {/* Candidate Results Table & Tabs */}
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <div className="flex border-b border-slate-200 bg-slate-50/70 p-1 gap-1">
+            {/* Filter & Items */}
+            <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#070e1d]">
+              <div
+                role="group"
+                aria-label="Filter imported structure outcomes"
+                className="flex flex-wrap gap-1.5 border-b border-slate-800 bg-[#040914] p-2"
+              >
                 <button
                   type="button"
+                  aria-pressed={filterStatus === 'all'}
                   onClick={() => setFilterStatus('all')}
-                  className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                  className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                     filterStatus === 'all'
-                      ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'border border-cyan-500/40 bg-cyan-950/50 text-cyan-200'
+                      : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                   }`}
                 >
-                  All Items ({importResult.items.length})
+                  All ({importResult.items.length})
                 </button>
                 <button
                   type="button"
+                  aria-pressed={filterStatus === 'imported'}
                   onClick={() => setFilterStatus('imported')}
-                  className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                  className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                     filterStatus === 'imported'
-                      ? 'bg-white text-emerald-700 shadow-xs border border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'border border-emerald-500/40 bg-emerald-950/45 text-emerald-300'
+                      : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                   }`}
                 >
                   Imported ({importResult.imported_count})
@@ -452,11 +528,12 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
                 {importResult.failed_count > 0 && (
                   <button
                     type="button"
+                    aria-pressed={filterStatus === 'failed'}
                     onClick={() => setFilterStatus('failed')}
-                    className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                    className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                       filterStatus === 'failed'
-                        ? 'bg-white text-rose-700 shadow-xs border border-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'border border-rose-500/40 bg-rose-950/45 text-rose-300'
+                        : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                     }`}
                   >
                     Failed ({importResult.failed_count})
@@ -465,11 +542,12 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
                 {importResult.skipped_count > 0 && (
                   <button
                     type="button"
+                    aria-pressed={filterStatus === 'skipped'}
                     onClick={() => setFilterStatus('skipped')}
-                    className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                    className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                       filterStatus === 'skipped'
-                        ? 'bg-white text-slate-700 shadow-xs border border-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'border border-amber-500/40 bg-amber-950/45 text-amber-200'
+                        : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                     }`}
                   >
                     Skipped ({importResult.skipped_count})
@@ -477,61 +555,68 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
                 )}
               </div>
 
-              <div className="p-3 space-y-2 max-h-80 overflow-y-auto">
+              <div className="max-h-80 space-y-2 overflow-y-auto p-3">
                 {filteredItems.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-4 text-center">No candidates match the selected filter.</p>
+                  <p className="py-4 text-center text-xs text-slate-400">
+                    No candidates match the selected filter.
+                  </p>
                 ) : (
                   filteredItems.map((item) => {
                     const isExpanded = expandedItemId === item.candidate_id;
+                    const detailId = `colab-imp-item-${item.candidate_id}`;
                     return (
                       <div
                         key={item.candidate_id}
-                        className="border border-slate-200 rounded p-2.5 text-xs bg-white hover:bg-slate-50/50 transition-colors"
+                        className="rounded-lg border border-slate-800 bg-[#040914] p-2.5 text-xs"
                       >
-                        <div
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 cursor-pointer"
-                          onClick={() => toggleExpandItem(item.candidate_id)}
-                        >
-                          <div className="flex items-center gap-2">
-                            {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                            )}
-                            <span className="font-mono font-semibold text-slate-800">
-                              {item.candidate_id}
-                            </span>
-                            <Badge
-                              variant={
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandItem(item.candidate_id)}
+                              aria-expanded={isExpanded}
+                              aria-controls={detailId}
+                              className="inline-flex min-h-[30px] items-center gap-1.5 rounded px-1.5 py-0.5 font-mono font-semibold text-cyan-200 transition-colors hover:bg-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                              )}
+                              <span>{item.candidate_id}</span>
+                            </button>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${
                                 item.status === 'imported'
-                                  ? 'default'
+                                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
                                   : item.status === 'failed'
-                                  ? 'destructive'
-                                  : 'secondary'
-                              }
-                              className="text-[10px] capitalize"
+                                  ? 'border-rose-500/40 bg-rose-950/40 text-rose-300'
+                                  : 'border-slate-700 bg-slate-900 text-slate-300'
+                              }`}
                             >
                               {item.status}
-                            </Badge>
+                            </span>
                             {item.chain_id && (
-                              <span className="text-slate-400 text-[11px]">
+                              <span className="font-mono text-[11px] text-slate-400">
                                 Chain {item.chain_id}
                               </span>
                             )}
                           </div>
 
-                          <div className="flex items-center gap-3 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-3 text-[11px]">
                             {item.status === 'imported' ? (
                               item.sequence_concordance ? (
-                                <span className="text-emerald-700 flex items-center gap-1 font-medium">
-                                  <Check className="h-3 w-3" />
+                                <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                                  <Check className="h-3 w-3" aria-hidden="true" />
                                   Sequence Concordant
                                 </span>
                               ) : (
-                                <span className="text-amber-700 font-medium">Sequence Discordant</span>
+                                <span className="font-medium text-amber-300">
+                                  Sequence Discordant
+                                </span>
                               )
                             ) : item.status === 'failed' ? (
-                              <span className="text-rose-600 font-medium">
+                              <span className="font-medium text-rose-300">
                                 {item.error_message?.toLowerCase().includes('sequence mismatch')
                                   ? 'Sequence Discordant'
                                   : item.error_message?.toLowerCase().includes('not found in archive')
@@ -539,42 +624,48 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
                                   : 'Import Failed'}
                               </span>
                             ) : (
-                              <span className="text-slate-500 font-medium capitalize">{item.status}</span>
+                              <span className="font-medium capitalize text-slate-400">
+                                {item.status}
+                              </span>
                             )}
 
                             {typeof item.mean_plddt === 'number' && Number.isFinite(item.mean_plddt) ? (
-                              <Badge variant="outline" className="font-mono text-[10px] text-slate-700 border-slate-300 bg-slate-50">
-                                mean pLDDT: {item.mean_plddt.toFixed(1)} / 100
-                              </Badge>
+                              <span className="rounded border border-cyan-500/30 bg-cyan-950/35 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+                                Mean pLDDT [0–100]: {item.mean_plddt.toFixed(1)}
+                              </span>
                             ) : (
-                              <span className="text-slate-400 font-mono text-[11px]">mean pLDDT: —</span>
+                              <span className="font-mono text-[11px] text-slate-500">
+                                Mean pLDDT: —
+                              </span>
                             )}
                           </div>
                         </div>
 
                         {item.status === 'failed' && item.error_message && (
-                          <div className="mt-1.5 text-[11px] text-rose-800 bg-rose-50 px-2.5 py-1.5 rounded border border-rose-200">
-                            <span className="font-semibold">Reason:</span> {item.error_message}
+                          <div className="mt-2 rounded border border-rose-500/35 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-200">
+                            <strong className="text-rose-100">Reason:</strong> {item.error_message}
                           </div>
                         )}
 
-                        {/* Expanded details */}
                         {isExpanded && (
-                          <div className="mt-2 pt-2 border-t border-slate-100 space-y-1 text-[11px] text-slate-600">
+                          <div
+                            id={detailId}
+                            className="mt-2 space-y-1 border-t border-slate-800 pt-2 text-[11px] text-slate-300"
+                          >
                             {item.structure_file && (
                               <div>
                                 <span className="text-slate-400">Archive File:</span>{' '}
-                                <code className="font-mono text-slate-700">{item.structure_file}</code>
+                                <code className="font-mono text-cyan-200">{item.structure_file}</code>
                               </div>
                             )}
                             {item.prediction_id && (
                               <div>
-                                <span className="text-slate-400">Persisted Record ID:</span>{' '}
-                                <code className="font-mono text-slate-700">{item.prediction_id}</code>
+                                <span className="text-slate-400">Prediction Record ID:</span>{' '}
+                                <code className="font-mono text-white">{item.prediction_id}</code>
                               </div>
                             )}
                             {item.error_message && (
-                              <div className="p-2 rounded bg-rose-50 border border-rose-200 text-rose-800 mt-1">
+                              <div className="mt-1 rounded border border-rose-500/35 bg-rose-950/30 p-2 text-rose-200">
                                 <strong>Error:</strong> {item.error_message}
                               </div>
                             )}
@@ -586,29 +677,35 @@ export const ColabImportCard: React.FC<ColabImportCardProps> = ({
                 )}
               </div>
             </div>
-
-            {/* Scientific Guidance & Safeguards Notice */}
-            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2 text-xs">
-              <div className="flex items-center gap-1.5 text-indigo-900 font-semibold">
-                <Database className="h-4 w-4 text-indigo-600" />
-                <span>Structural Ingestion Invariants & Confidence Guidance</span>
-              </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Predicted atomic coordinates are ingested into SQLite BLOB storage and disk filesystem caches.
-                Mean pLDDT (predicted Local Distance Difference Test) reports the average per-residue model confidence on a 0 to 100 scale.
-              </p>
-              <div className="flex items-center gap-1.5 text-[11px] text-indigo-800 pt-1 border-t border-slate-200/60">
-                <ShieldCheck className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                <span>
-                  <strong>Scientific Safeguard:</strong> pLDDT is a computational confidence estimate, not experimental validation.
-                  Ingested coordinates are now ready for rigid-body Kabsch superposition and TM-score calculation in <strong>Step 4H-3</strong>.
-                </span>
-              </div>
-            </div>
           </div>
         )}
-      </CardContent>
-    </Card>
+
+        {/* Storage & Scientific Safeguards Disclosure */}
+        <div className="rounded-xl border border-slate-800 bg-[#070e1d] p-4 text-xs space-y-2">
+          <div className="flex items-center gap-1.5 font-semibold text-white">
+            <Database className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+            <span>Predicted Structure Storage &amp; Confidence Semantics</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-300">
+            Imported ESMFold <code className="font-mono text-cyan-200">.pdb</code> coordinate files are
+            persisted in backend-managed disk storage under the predicted-structures results
+            directory (<code className="font-mono text-slate-200">results/predicted_structures/</code>
+            ). File SHA-256 checksums, prediction metadata, and mean pLDDT confidence scores are
+            recorded in SQLite (while downstream structural evaluation artifacts may separately use
+            integrity-verified SQLite BLOB storage).
+          </p>
+          <div className="flex items-start gap-2 border-t border-slate-800 pt-2 text-[11px] text-slate-300">
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-400" aria-hidden="true" />
+            <span>
+              <strong className="text-white">Scientific Safeguard:</strong> ESMFold prediction runs
+              externally in Google Colab (not inside this browser or API server). Mean pLDDT
+              [0–100] is a computational prediction-confidence estimate—not an experimental
+              B-factor or laboratory fold validation.
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 };
 

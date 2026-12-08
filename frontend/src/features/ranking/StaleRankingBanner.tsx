@@ -21,14 +21,19 @@ export const StaleRankingBanner: React.FC<StaleRankingBannerProps> = ({
 }) => {
   if (isStale || stalenessStatus === 'stale') {
     return (
-      <Alert variant="warning" className="border-amber-300 bg-amber-50/90 text-amber-950 shadow-xs mb-4">
-        <AlertTriangle className="h-5 w-5 text-amber-600 mt-0.5" />
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <Alert
+        role="status"
+        aria-live="polite"
+        variant="warning"
+        className="border-amber-500/40 bg-amber-950/30 text-amber-100 shadow-lg mb-4"
+      >
+        <AlertTriangle className="h-5 w-5 text-amber-400 mt-0.5 shrink-0" aria-hidden="true" />
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 w-full">
           <div>
-            <AlertTitle className="text-sm font-semibold text-amber-900 flex items-center gap-2">
+            <AlertTitle className="text-sm font-semibold text-amber-200 flex items-center gap-2">
               Stale Ranking Results Detected
             </AlertTitle>
-            <AlertDescription className="text-xs text-amber-800 mt-1 leading-relaxed">
+            <AlertDescription className="text-xs text-amber-100/90 mt-1 leading-relaxed">
               {staleReason ?? (
                 'Underlying candidate cohort or property predictions have changed since this ranking was computed. Displayed Pareto fronts represent an earlier snapshot.'
               )}
@@ -40,9 +45,12 @@ export const StaleRankingBanner: React.FC<StaleRankingBannerProps> = ({
               disabled={isRerunning}
               size="sm"
               variant="outline"
-              className="shrink-0 bg-white hover:bg-amber-100 text-amber-900 border-amber-300 text-xs font-medium h-8 gap-1.5"
+              className="shrink-0 bg-[#070e1d] hover:bg-amber-900/40 text-amber-100 border-amber-500/50 text-xs font-medium h-8 gap-1.5 focus-visible:ring-2 focus-visible:ring-amber-400"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isRerunning ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRerunning ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                aria-hidden="true"
+              />
               Re-run Pareto Ranking
             </Button>
           )}
@@ -53,14 +61,19 @@ export const StaleRankingBanner: React.FC<StaleRankingBannerProps> = ({
 
   if (stalenessStatus === 'unknown') {
     return (
-      <Alert variant="info" className="border-sky-200 bg-sky-50/80 text-sky-950 shadow-xs mb-4">
-        <HelpCircle className="h-5 w-5 text-sky-600 mt-0.5" />
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 flex-1">
+      <Alert
+        role="status"
+        aria-live="polite"
+        variant="info"
+        className="border-cyan-500/40 bg-cyan-950/25 text-cyan-100 shadow-lg mb-4"
+      >
+        <HelpCircle className="h-5 w-5 text-cyan-400 mt-0.5 shrink-0" aria-hidden="true" />
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 flex-1 w-full">
           <div>
-            <AlertTitle className="text-sm font-semibold text-sky-900 flex items-center gap-2">
+            <AlertTitle className="text-sm font-semibold text-cyan-200 flex items-center gap-2">
               Historical Ranking Snapshot (Fingerprint Status Unknown)
             </AlertTitle>
-            <AlertDescription className="text-xs text-sky-800 mt-1 leading-relaxed">
+            <AlertDescription className="text-xs text-cyan-100/85 mt-1 leading-relaxed">
               {staleReason ?? (
                 'This historical ranking snapshot was executed before cohort fingerprinting was introduced. Its Pareto fronts are preserved as historical record, but cohort membership modifications cannot be automatically verified.'
               )}
@@ -72,9 +85,12 @@ export const StaleRankingBanner: React.FC<StaleRankingBannerProps> = ({
               disabled={isRerunning}
               size="sm"
               variant="outline"
-              className="shrink-0 bg-white hover:bg-sky-100 text-sky-900 border-sky-300 text-xs font-medium h-8 gap-1.5"
+              className="shrink-0 bg-[#070e1d] hover:bg-cyan-900/40 text-cyan-100 border-cyan-500/50 text-xs font-medium h-8 gap-1.5 focus-visible:ring-2 focus-visible:ring-cyan-400"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isRerunning ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRerunning ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                aria-hidden="true"
+              />
               Re-run Pareto Ranking
             </Button>
           )}

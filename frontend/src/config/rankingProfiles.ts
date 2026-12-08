@@ -77,8 +77,7 @@ export const PROFILE_A_BIOPHYSICAL: ObjectiveProfile = {
 
 /**
  * Profile B: Structural Quality Dual-Objective
- * Under development: structural optimization prioritizing local model confidence and global fold fidelity.
- * Profile B must remain disabled (is_production_ready: false).
+ * Validated production profile optimizing local ESMFold confidence and global fixed-alignment fold fidelity.
  */
 export const PROFILE_B_STRUCTURAL: ObjectiveProfile = {
   profile_id: 'profile_b_structural',
@@ -91,8 +90,7 @@ export const PROFILE_B_STRUCTURAL: ObjectiveProfile = {
 
 /**
  * Profile C: Combined Four-Objective
- * Experimental composite profile combining biophysical and structural quality objectives.
- * Profile C must remain disabled (is_production_ready: false).
+ * Validated production composite profile simultaneously optimizing biophysical and structural quality objectives.
  */
 export const PROFILE_C_COMBINED: ObjectiveProfile = {
   profile_id: 'profile_c_combined',

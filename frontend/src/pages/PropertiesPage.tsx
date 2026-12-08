@@ -1,1007 +1,1018 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Activity,
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  BarChart3,
+  Box,
+  Check,
+  CheckSquare,
+  ChevronRight,
+  Copy,
+  Cpu,
+  Dna,
+  FlaskConical,
+  Info,
+  Loader2,
+  Play,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Square,
+} from 'lucide-react';
 import PageContainer from '@/components/layout/PageContainer';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import {
-  CandidateRecord,
-  SequenceEvaluationBatchResult,
-  CandidateSequenceEvaluation,
-  BatchEvaluationRequest,
-  BatchPropertyPredictionResponse,
-  BaselineGenerationResponse,
-} from '@/types/api';
-import { evaluateBatch, getPropertyPredictionStatus, getGeneration } from '@/services/apiServices';
+  RecentGenerationsPicker,
+  useCopyFeedback,
+} from '@/features/candidates';
 import {
-  EvaluationOverviewCard,
   CandidateEvaluationTable,
   CandidateSequenceDetailCard,
+  EvaluationOverviewCard,
 } from '@/features/evaluation';
 import {
+  PropertyComparisonTable,
   SolubilityPredictionCard,
   ThermostabilityColabCard,
-  PropertyComparisonTable,
 } from '@/features/properties';
 import {
-  Dna,
-  CheckCircle2,
-  AlertCircle,
-  AlertTriangle,
-  RotateCcw,
-  Sparkles,
-  ArrowRight,
-  ArrowLeft,
-  Sliders,
-  CheckSquare,
-  Square,
-  Activity,
-  FlaskConical,
-  ShieldAlert,
-  Loader2,
-  Info,
-  RefreshCw,
-  TrendingUp,
-  Boxes,
-  Database,
-} from 'lucide-react';
+  evaluateBatch,
+  getGeneration,
+  getPropertyPredictionStatus,
+  getTelemetrySummary,
+} from '@/services/apiServices';
+import type {
+  BaselineGenerationResponse,
+  BatchPropertyPredictionResponse,
+  CandidateRecord,
+  SequenceEvaluationBatchResult,
+} from '@/types/api';
 
 interface CandidatesNavigationState {
-  candidates: CandidateRecord[];
+  candidates?: CandidateRecord[];
+  generationId?: string;
   structureId?: string;
   targetSequence?: string;
-  generationId?: string;
 }
 
-/**
- * Validates an individual candidate record against fields required by ProteoNova workflow.
- */
+type ActiveTab = 'evaluation' | 'properties';
+
 function isValidCandidateRecord(item: unknown): item is CandidateRecord {
-  if (!item || typeof item !== 'object') {
-    return false;
-  }
-  const c = item as Record<string, unknown>;
-
-  if (typeof c.candidate_id !== 'string' || c.candidate_id.trim() === '') {
-    return false;
-  }
-  if (typeof c.sequence !== 'string') {
-    return false;
-  }
-  if (
-    typeof c.sequence_length !== 'number' ||
-    !Number.isInteger(c.sequence_length) ||
-    c.sequence_length < 0
-  ) {
-    return false;
-  }
-  if (
-    !Array.isArray(c.source_models) ||
-    !c.source_models.every((m) => typeof m === 'string')
-  ) {
-    return false;
-  }
-  if (typeof c.duplicate_status !== 'boolean') {
-    return false;
-  }
-  if (
-    typeof c.occurrence_count !== 'number' ||
-    !Number.isInteger(c.occurrence_count) ||
-    c.occurrence_count < 0
-  ) {
-    return false;
-  }
-  if (typeof c.identical_to_target !== 'boolean') {
-    return false;
-  }
-  if (
-    !c.model_scores ||
-    typeof c.model_scores !== 'object' ||
-    Array.isArray(c.model_scores)
-  ) {
-    return false;
-  }
-  const scoreValues = Object.values(c.model_scores as Record<string, unknown>);
-  for (const v of scoreValues) {
-    if (v !== null && (typeof v !== 'number' || !Number.isFinite(v))) {
-      return false;
-    }
-  }
-  if (!Array.isArray(c.generation_provenance)) {
-    return false;
-  }
-  for (const prov of c.generation_provenance) {
-    if (!prov || typeof prov !== 'object') {
-      return false;
-    }
-    const p = prov as Record<string, unknown>;
-    if (typeof p.model_name !== 'string' || typeof p.generation_type !== 'string') {
-      return false;
-    }
-    if (p.raw_score !== null && (typeof p.raw_score !== 'number' || !Number.isFinite(p.raw_score))) {
-      return false;
-    }
-  }
-
-  return true;
+  if (!item || typeof item !== 'object') return false;
+  const obj = item as Record<string, unknown>;
+  return (
+    typeof obj.candidate_id === 'string' &&
+    typeof obj.sequence === 'string' &&
+    obj.sequence.trim().length > 0 &&
+    typeof obj.sequence_length === 'number' &&
+    typeof obj.score === 'number'
+  );
 }
 
-/**
- * Defensive runtime validation of location.state passed from /candidates or /generation.
- */
-function parseNavigationState(state: unknown): {
-  status: 'valid' | 'zero_candidates' | 'missing_state' | 'malformed_array' | 'malformed_candidates';
-  data?: CandidatesNavigationState;
-  errorMessage?: string;
-} {
-  if (!state || typeof state !== 'object') {
-    return { status: 'missing_state', errorMessage: 'No navigation state received from previous workflow stage.' };
-  }
+function parseNavigationState(rawState: unknown): CandidatesNavigationState | null {
+  if (!rawState || typeof rawState !== 'object') return null;
+  const stateObj = rawState as Record<string, unknown>;
 
-  const s = state as Record<string, unknown>;
-
-  if (!Array.isArray(s.candidates)) {
-    return { status: 'malformed_array', errorMessage: 'Navigation state does not contain a valid candidates array.' };
+  let validCandidates: CandidateRecord[] | undefined;
+  if (Array.isArray(stateObj.candidates)) {
+    const filtered = stateObj.candidates.filter(isValidCandidateRecord);
+    if (filtered.length > 0) {
+      validCandidates = filtered;
+    }
   }
 
   const generationId =
-    typeof s.generationId === 'string' && s.generationId.trim() !== ''
-      ? s.generationId.trim()
+    typeof stateObj.generationId === 'string' && stateObj.generationId.trim()
+      ? stateObj.generationId.trim()
+      : undefined;
+  const structureId =
+    typeof stateObj.structureId === 'string' && stateObj.structureId.trim()
+      ? stateObj.structureId.trim()
+      : undefined;
+  const targetSequence =
+    typeof stateObj.targetSequence === 'string' && stateObj.targetSequence.trim()
+      ? stateObj.targetSequence.trim()
       : undefined;
 
-  if (s.candidates.length === 0) {
-    return {
-      status: 'zero_candidates',
-      data: {
-        candidates: [],
-        structureId: typeof s.structureId === 'string' ? s.structureId : undefined,
-        targetSequence: typeof s.targetSequence === 'string' ? s.targetSequence : undefined,
-        generationId,
-      },
-    };
-  }
-
-  for (let i = 0; i < s.candidates.length; i++) {
-    if (!isValidCandidateRecord(s.candidates[i])) {
-      return {
-        status: 'malformed_candidates',
-        errorMessage: `Candidate at index ${i} is missing required fields or has invalid types.`,
-      };
-    }
-  }
+  if (!validCandidates && !generationId) return null;
 
   return {
-    status: 'valid',
-    data: {
-      candidates: s.candidates as CandidateRecord[],
-      structureId: typeof s.structureId === 'string' ? s.structureId : undefined,
-      targetSequence: typeof s.targetSequence === 'string' ? s.targetSequence : undefined,
-      generationId,
-    },
+    candidates: validCandidates,
+    generationId,
+    structureId,
+    targetSequence,
   };
 }
 
-export const PropertiesPage: React.FC = () => {
+function normalizeGenerationData(gen: BaselineGenerationResponse): CandidatesNavigationState {
+  return {
+    generationId: gen.generation_id,
+    structureId: gen.structure_id,
+    targetSequence: gen.target_sequence,
+    candidates: gen.candidates,
+  };
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object') {
+    const axiosErr = err as { response?: { data?: { detail?: unknown } }; message?: string };
+    const detail = axiosErr.response?.data?.detail;
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    if (typeof axiosErr.message === 'string' && axiosErr.message.trim()) return axiosErr.message;
+  }
+  return fallback;
+}
+
+export default function PropertiesPage() {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const genIdParam = searchParams.get('generation_id')?.trim();
+  const { copyText, getStatus } = useCopyFeedback();
 
-  // Validate navigation state
-  const parsed = useMemo(() => parseNavigationState(location.state), [location.state]);
+  const urlGenId = searchParams.get('generation_id')?.trim() || null;
+  const parsedNavState = useMemo(() => parseNavigationState(location.state), [location.state]);
 
-  // Synchronize URL search params if generationId arrives via navigation state
+  const effectiveGenId = urlGenId || parsedNavState?.generationId || null;
+
+  // Sync URL search param if arriving with state but no ?generation_id=
   useEffect(() => {
-    if (parsed.status === 'valid' && parsed.data?.generationId) {
-      if (searchParams.get('generation_id') !== parsed.data.generationId) {
-        setSearchParams({ generation_id: parsed.data.generationId }, { replace: true });
-      }
+    if (!urlGenId && parsedNavState?.generationId) {
+      setSearchParams({ generation_id: parsedNavState.generationId }, { replace: true });
     }
-  }, [parsed, searchParams, setSearchParams]);
+  }, [urlGenId, parsedNavState?.generationId, setSearchParams]);
 
-  // TanStack Query to restore generation context from URL param if navigation state is missing
+  // Restore generation cohort from backend when URL or nav generation ID exists
   const {
-    data: restoredGen,
-    isLoading: isRestoring,
+    data: restoredGeneration,
+    isLoading: isRestoringQuery,
+    isFetching: isFetchingGeneration,
     isError: isRestoreError,
     error: restoreError,
-  } = useQuery<BaselineGenerationResponse>({
-    queryKey: ['generation', genIdParam],
-    queryFn: () => getGeneration(genIdParam!),
-    enabled: parsed.status !== 'valid' && Boolean(genIdParam),
-    staleTime: 5 * 60 * 1000,
+    refetch: refetchGeneration,
+  } = useQuery<BaselineGenerationResponse, Error>({
+    queryKey: ['generation', effectiveGenId],
+    queryFn: () => getGeneration(effectiveGenId!),
+    enabled: Boolean(effectiveGenId),
+    retry: false,
+  });
+
+  // Fetch recent generations for quick selection on empty/error entry
+  const {
+    data: telemetry,
+    isLoading: isTelemetryLoadingQuery,
+    isFetching: isTelemetryFetching,
+    isError: isTelemetryError,
+    refetch: refetchTelemetry,
+  } = useQuery({
+    queryKey: ['platform-telemetry'],
+    queryFn: getTelemetrySummary,
     retry: 1,
   });
 
-  // Unified candidates and generation metadata
-  const activeData = useMemo(() => {
-    if (parsed.status === 'valid' && parsed.data) {
-      return {
-        candidates: parsed.data.candidates,
-        structureId: parsed.data.structureId,
-        targetSequence: parsed.data.targetSequence,
-        generationId: parsed.data.generationId,
-      };
+  const isTelemetryLoading =
+    isTelemetryLoadingQuery || (isTelemetryError && isTelemetryFetching);
+
+  // Merge restored backend generation with valid router state fallback (only if same ID or no URL override)
+  const activeData = useMemo<CandidatesNavigationState | null>(() => {
+    if (restoredGeneration) {
+      return normalizeGenerationData(restoredGeneration);
     }
-    if (restoredGen && Array.isArray(restoredGen.candidates) && restoredGen.candidates.length > 0) {
-      return {
-        candidates: restoredGen.candidates,
-        structureId: restoredGen.structure_id,
-        targetSequence: restoredGen.target_sequence,
-        generationId: restoredGen.generation_id,
-      };
+    if (
+      parsedNavState?.candidates &&
+      (!effectiveGenId || parsedNavState.generationId === effectiveGenId)
+    ) {
+      return parsedNavState;
     }
     return null;
-  }, [parsed, restoredGen]);
+  }, [restoredGeneration, parsedNavState, effectiveGenId]);
 
-  const isZeroCandidates = useMemo(() => {
-    if (parsed.status === 'zero_candidates') return true;
-    if (restoredGen && Array.isArray(restoredGen.candidates) && restoredGen.candidates.length === 0) return true;
-    return false;
-  }, [parsed, restoredGen]);
+  const activeGenerationId = activeData?.generationId || effectiveGenId || null;
 
-  const [manualIdInput, setManualIdInput] = useState('');
+  // Query persisted biophysical prediction status (Tab 2)
+  const {
+    data: propertyStatusData,
+    isLoading: isLoadingPropertyStatus,
+    isFetching: isFetchingPropertyStatus,
+    isError: isPropertyStatusError,
+    error: propertyStatusError,
+    refetch: refetchPropertyStatus,
+  } = useQuery<BatchPropertyPredictionResponse, Error>({
+    queryKey: ['propertyStatus', activeGenerationId],
+    queryFn: () => getPropertyPredictionStatus(activeGenerationId!),
+    enabled: Boolean(activeGenerationId && activeData && (activeData.candidates?.length ?? 0) > 0),
+    retry: 1,
+  });
 
-  const handleManualRestoreSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = manualIdInput.trim();
-    if (clean) {
-      setSearchParams({ generation_id: clean });
-    }
-  };
+  // Tab & Manual Input state
+  const [activeTab, setActiveTab] = useState<ActiveTab>('evaluation');
+  const [manualGenIdInput, setManualGenIdInput] = useState('');
+  const [manualValidationError, setManualValidationError] = useState<string | null>(null);
 
-  // Tab state: 'evaluation' (Step 4F) or 'properties' (Step 4G)
-  const [activeTab, setActiveTab] = useState<'evaluation' | 'properties'>('evaluation');
+  const evalTabRef = useRef<HTMLButtonElement | null>(null);
+  const propTabRef = useRef<HTMLButtonElement | null>(null);
 
-  // ==========================================================================
-  // Section A: Sequence Evaluation & S4PRED State
-  // ==========================================================================
+  // Tab 1: Sequence Evaluation & S4PRED state (transient per session)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [predictSecondaryStructure, setPredictSecondaryStructure] = useState<boolean>(true);
+  const [predictSS, setPredictSS] = useState(true);
   const [batchResult, setBatchResult] = useState<SequenceEvaluationBatchResult | null>(null);
-  const [selectedCandidate, setSelectedCandidate] = useState<CandidateSequenceEvaluation | null>(null);
+  const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
+  const [localPropertyBatch, setLocalPropertyBatch] =
+    useState<BatchPropertyPredictionResponse | null>(null);
 
-  // Initialize selected IDs when candidates arrive
+  // Reset transient Tab 1 & local Tab 2 state when switching generation cohorts
   useEffect(() => {
-    if (activeData?.candidates) {
-      setSelectedIds(new Set(activeData.candidates.map((c) => c.candidate_id)));
+    setBatchResult(null);
+    setSelectedCandidateId(null);
+    setLocalPropertyBatch(null);
+    if (activeData?.candidates && activeData.candidates.length > 0) {
+      const initialIds = activeData.candidates.slice(0, 10).map((c) => c.candidate_id);
+      setSelectedIds(new Set(initialIds));
+    } else {
+      setSelectedIds(new Set());
     }
-  }, [activeData]);
+  }, [activeGenerationId, activeData?.candidates]);
 
-  const handleToggleCandidate = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
+  const latestPropertyBatch = localPropertyBatch || propertyStatusData || null;
+
+  const evaluateMutation = useMutation({
+    mutationFn: () => {
+      const allCandidates = activeData?.candidates || [];
+      const chosen = allCandidates.filter((c) => selectedIds.has(c.candidate_id));
+      return evaluateBatch({
+        candidates: chosen as unknown as Array<string | Record<string, unknown>>,
+        reference_sequence: activeData?.targetSequence || null,
+        structure_id: activeData?.structureId || null,
+        predict_secondary_structure: predictSS,
+      });
+    },
+    onSuccess: (data) => {
+      setBatchResult(data);
+      setSelectedCandidateId(data.evaluations[0]?.candidate_id || null);
+    },
+  });
+
+  const selectedCandidate = useMemo(() => {
+    if (!batchResult || !selectedCandidateId) return null;
+    return batchResult.evaluations.find((e) => e.candidate_id === selectedCandidateId) ?? null;
+  }, [batchResult, selectedCandidateId]);
 
   const handleSelectAll = () => {
-    if (activeData?.candidates) {
-      setSelectedIds(new Set(activeData.candidates.map((c) => c.candidate_id)));
-    }
+    const allIds = (activeData?.candidates || []).map((c) => c.candidate_id);
+    setSelectedIds(new Set(allIds));
   };
 
   const handleClearSelection = () => {
     setSelectedIds(new Set());
   };
 
-  // TanStack Query mutation for batch evaluation
-  const evaluateMutation = useMutation<
-    SequenceEvaluationBatchResult,
-    Error,
-    { candidatesToEvaluate: CandidateRecord[]; predictSS: boolean }
-  >({
-    mutationFn: async ({ candidatesToEvaluate, predictSS }) => {
-      const payload: BatchEvaluationRequest = {
-        candidates: candidatesToEvaluate as unknown as Array<string | Record<string, unknown>>,
-        reference_sequence: activeData?.targetSequence || null,
-        structure_id: activeData?.structureId || null,
-        predict_secondary_structure: predictSS,
-      };
-      return await evaluateBatch(payload);
-    },
-    onSuccess: (data) => {
-      setBatchResult(data);
-      if (data.evaluations.length > 0) {
-        setSelectedCandidate(data.evaluations[0]);
+  const handleToggleCandidate = (candidateId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(candidateId)) {
+        next.delete(candidateId);
+      } else {
+        next.add(candidateId);
       }
-    },
-  });
-
-  const handleRunEvaluation = () => {
-    if (!activeData?.candidates) return;
-    const candidatesToEvaluate = activeData.candidates.filter((c) => selectedIds.has(c.candidate_id));
-    if (candidatesToEvaluate.length === 0) return;
-
-    evaluateMutation.mutate({
-      candidatesToEvaluate,
-      predictSS: predictSecondaryStructure,
+      return next;
     });
   };
 
-  const handleSelectTableCandidate = (c: CandidateSequenceEvaluation) => {
-    setSelectedCandidate(c);
+  const handlePropertyBatchSuccess = (batch: BatchPropertyPredictionResponse) => {
+    setLocalPropertyBatch(batch);
+    if (activeGenerationId) {
+      queryClient.setQueryData(['propertyStatus', activeGenerationId], batch);
+    }
   };
 
-  // ==========================================================================
-  // Section B: Biophysical Property Prediction Query & Refresh
-  // ==========================================================================
-  const generationId = activeData?.generationId;
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = manualGenIdInput.trim();
+    if (!cleaned) {
+      setManualValidationError('Enter a valid generation cohort ID before loading.');
+      return;
+    }
+    setManualValidationError(null);
+    setSearchParams({ generation_id: cleaned });
+  };
 
-  const {
-    data: propertyStatus,
-    isLoading: isLoadingPropertyStatus,
-    refetch: refetchPropertyStatus,
-    isFetching: isFetchingPropertyStatus,
-  } = useQuery({
-    queryKey: ['propertyStatus', generationId],
-    queryFn: () => getPropertyPredictionStatus(generationId!),
-    enabled: !!generationId,
+  const handleSelectRecentGeneration = (genId: string) => {
+    setManualValidationError(null);
+    setSearchParams({ generation_id: genId });
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      if (e.key === 'Home') {
+        setActiveTab('evaluation');
+        evalTabRef.current?.focus();
+      } else if (e.key === 'End') {
+        setActiveTab('properties');
+        propTabRef.current?.focus();
+      } else {
+        const nextTab: ActiveTab = activeTab === 'evaluation' ? 'properties' : 'evaluation';
+        setActiveTab(nextTab);
+        if (nextTab === 'evaluation') {
+          evalTabRef.current?.focus();
+        } else {
+          propTabRef.current?.focus();
+        }
+      }
+    }
+  };
+
+  const buildNavigationPayload = () => ({
+    candidates: activeData?.candidates || [],
+    generationId: activeGenerationId || undefined,
+    structureId: activeData?.structureId,
+    targetSequence: activeData?.targetSequence,
   });
 
-  const [latestPropertyBatch, setLatestPropertyBatch] = useState<BatchPropertyPredictionResponse | null>(null);
-
-  // Sync latestPropertyBatch when propertyStatus arrives
-  useEffect(() => {
-    if (propertyStatus) {
-      setLatestPropertyBatch(propertyStatus);
-    }
-  }, [propertyStatus]);
-
-  const handlePropertyBatchSuccess = (data: BatchPropertyPredictionResponse) => {
-    setLatestPropertyBatch(data);
-    refetchPropertyStatus();
+  const navigateWithCohort = (basePath: '/candidates' | '/ranking' | '/structural') => {
+    const targetUrl = activeGenerationId
+      ? `${basePath}?generation_id=${encodeURIComponent(activeGenerationId)}`
+      : basePath;
+    navigate(targetUrl, { state: buildNavigationPayload() });
   };
+
+  const isRestoring = Boolean(effectiveGenId) && !activeData && (isRestoringQuery || isFetchingGeneration);
+  const showRestoreError = Boolean(effectiveGenId) && !activeData && isRestoreError && !isFetchingGeneration;
+  const isZeroCandidates = Boolean(activeData && (!activeData.candidates || activeData.candidates.length === 0));
+
+  const targetCopyStatus = getStatus('context-target-seq');
+
+  const headerActions = activeData ? (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onClick={() => navigateWithCohort('/candidates')}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+      >
+        <ArrowLeft className="h-3.5 w-3.5 text-slate-400" />
+        Back to Candidate Explorer
+      </button>
+
+      <button
+        type="button"
+        onClick={() => navigateWithCohort('/structural')}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-950/35 px-3 py-2 text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-400/50 hover:bg-cyan-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+      >
+        <Box className="h-3.5 w-3.5 text-cyan-300" />
+        Structural Evaluation
+      </button>
+
+      <button
+        type="button"
+        onClick={() => navigateWithCohort('/ranking')}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-teal-400/40 bg-gradient-to-r from-cyan-600/80 to-teal-600/80 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:from-cyan-500 hover:to-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+      >
+        <BarChart3 className="h-3.5 w-3.5" />
+        Pareto Ranking
+        <ArrowRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  ) : undefined;
 
   return (
     <PageContainer
-      title="Candidate Evaluation & Biophysical Property Prediction"
-      description="Evaluate canonical sequence validity, theoretical ProtParam descriptors, S4PRED secondary structure, NetSolP solubility, and TmProt thermostability."
-      badge={<Badge variant="outline">Stage 03 – Step 6 &amp; 7</Badge>}
+      surface="dark"
+      className="max-w-[1600px] space-y-6"
+      title="Property Analysis"
+      description="Evaluate designed sequences using physicochemical descriptors, S4PRED secondary-structure profiling, NetSolP solubility propensity, and TmProt thermostability predictions."
+      badge={
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-950/40 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
+          <FlaskConical className="h-3 w-3" />
+          Sequence &amp; Biophysical Workspace
+        </span>
+      }
+      actions={headerActions}
     >
-      {/* State: Restoring Generation via URL */}
+      {/* 1. LOADING STATE */}
       {isRestoring && (
-        <Card className="border-blue-200 bg-blue-50/30 shadow-sm p-12 text-center">
-          <div className="flex flex-col items-center justify-center space-y-3">
-            <Loader2 className="h-8 w-8 text-blue-600 animate-spin" />
-            <h3 className="text-sm font-semibold text-slate-800">
-              Restoring Generation Run <code className="font-mono text-blue-700">{genIdParam}</code>...
-            </h3>
-            <p className="text-xs text-slate-500 max-w-sm">
-              Retrieving candidate collection, target sequence, and structure metadata from the server.
-            </p>
-          </div>
-        </Card>
+        <section
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-slate-800 bg-[#0b1426] p-8 text-center shadow-lg"
+        >
+          <Loader2 className="mx-auto mb-3 h-7 w-7 animate-spin text-cyan-400 motion-reduce:animate-none" />
+          <p className="text-sm font-semibold text-white">Restoring generation cohort...</p>
+          <p className="mt-1 font-mono text-xs text-slate-400">{effectiveGenId}</p>
+        </section>
       )}
 
-      {/* State: Generation Restoration Error */}
-      {isRestoreError && !activeData && (
+      {/* 2. RESTORATION ERROR STATE */}
+      {showRestoreError && (
         <div className="space-y-6">
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle>Generation Retrieval Failed</AlertTitle>
-            <AlertDescription className="text-xs mt-1 space-y-2">
-              <p>
-                Could not retrieve generation <code>{genIdParam}</code>: {restoreError?.message || 'Generation not found.'}
-              </p>
-              <p className="text-[11px] text-red-700">
-                Please verify the Generation ID or configure a new baseline sequence generation run.
-              </p>
-            </AlertDescription>
-          </Alert>
-
-          <Card className="border-slate-200 shadow-sm p-8 text-center space-y-4">
-            <div className="max-w-md mx-auto space-y-3">
-              <h4 className="text-sm font-semibold text-slate-800">Try Another Generation ID</h4>
-              <form onSubmit={handleManualRestoreSubmit} className="flex gap-2">
-                <input
-                  type="text"
-                  value={manualIdInput}
-                  onChange={(e) => setManualIdInput(e.target.value)}
-                  placeholder="e.g. gen_ca128c69481c"
-                  className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900"
-                />
-                <Button type="submit" size="sm" className="bg-blue-600 hover:bg-blue-700 text-white text-xs">
-                  <Database className="h-3.5 w-3.5 mr-1" />
-                  Load
-                </Button>
-              </form>
-              <Button
-                variant="outline"
-                onClick={() => navigate('/generation')}
-                className="gap-2 text-xs h-9 px-4 mt-2"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Return to Sequence Generation
-              </Button>
-            </div>
-          </Card>
-        </div>
-      )}
-
-      {/* State 1: Missing or Malformed Navigation State without URL ID */}
-      {!activeData && !isRestoring && !isRestoreError && !isZeroCandidates && (
-        <div className="space-y-6">
-          <Card className="border-amber-200 bg-amber-50/40 shadow-sm">
-            <CardHeader className="pb-3">
-              <div className="flex items-center gap-2 text-amber-800">
-                <AlertTriangle className="h-5 w-5 text-amber-600" />
-                <CardTitle className="text-base font-semibold">
-                  Preprocessed Candidates Required
-                </CardTitle>
-              </div>
-              <CardDescription className="text-xs text-amber-700 mt-1">
-                {parsed.errorMessage || 'No candidate sequence collection was received in the navigation context.'}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p className="text-xs text-slate-700 leading-relaxed">
-                Candidate evaluation requires candidate variants generated through Stage 02 Sequence Generation
-                or inspected in the Candidate Explorer. Please run baseline generation, select candidates, or restore an existing generation run.
-              </p>
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <Button
-                  onClick={() => navigate('/generation')}
-                  className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4"
-                >
-                  <FlaskConical className="h-4 w-4" />
-                  Go to Sequence Generation
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => navigate('/candidates')}
-                  className="text-xs h-9 px-4 text-slate-700"
-                >
-                  Go to Candidate Explorer
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-slate-200 shadow-sm p-6 text-center">
-            <div className="max-w-md mx-auto space-y-3">
-              <h4 className="text-sm font-semibold text-slate-800 flex items-center justify-center gap-2">
-                <Database className="h-4 w-4 text-blue-600" />
-                Restore Existing Generation Run
-              </h4>
-              <p className="text-xs text-slate-500">
-                Enter a known Generation ID to directly restore candidate sequences and biophysical evaluation status.
-              </p>
-              <form onSubmit={handleManualRestoreSubmit} className="flex gap-2">
-                <input
-                  type="text"
-                  value={manualIdInput}
-                  onChange={(e) => setManualIdInput(e.target.value)}
-                  placeholder="e.g. gen_ca128c69481c"
-                  className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900"
-                />
-                <Button type="submit" size="sm" className="bg-blue-600 hover:bg-blue-700 text-white text-xs">
-                  <Database className="h-3.5 w-3.5 mr-1" />
-                  Load
-                </Button>
-              </form>
-            </div>
-          </Card>
-        </div>
-      )}
-
-      {/* State 2: Zero Candidates */}
-      {isZeroCandidates && !activeData && !isRestoring && (
-        <Card className="border-slate-200 shadow-sm">
-          <CardHeader className="pb-3">
-            <div className="flex items-center gap-2 text-slate-800">
-              <AlertCircle className="h-5 w-5 text-slate-400" />
-              <CardTitle className="text-base font-semibold">
-                Candidate Collection Is Empty
-              </CardTitle>
-            </div>
-            <CardDescription className="text-xs text-slate-500 mt-1">
-              The received generation context contains zero candidate sequences.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-xs text-slate-600 leading-relaxed">
-              No candidates are available for sequence evaluation. Please adjust sampling parameters in Sequence Generation.
-            </p>
-            <Button
-              onClick={() => navigate('/generation')}
-              className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Configure Sequence Generation
-            </Button>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* State 3: Valid Candidates Loaded */}
-      {activeData && (
-        <div className="space-y-6">
-          {/* Workflow Header & Context Banner */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-lg border border-slate-200 bg-white shadow-xs">
-            <div className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-100">
-                <Dna className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Candidate Collection Context
-                </h3>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-0.5">
-                  <span>
-                    Total: <strong className="font-mono text-slate-800">{activeData.candidates.length}</strong> candidates
-                  </span>
-                  {activeData.generationId && (
-                    <span>
-                      Generation ID: <strong className="font-mono text-blue-700">{activeData.generationId}</strong>
-                    </span>
-                  )}
-                  {activeData.structureId && (
-                    <span>
-                      Structure: <strong className="font-mono text-slate-800">{activeData.structureId}</strong>
-                    </span>
-                  )}
-                  {activeData.targetSequence && (
-                    <span>
-                      Target Backbone: <strong className="font-mono text-slate-800">{activeData.targetSequence.length} AA</strong>
-                    </span>
-                  )}
+          <section
+            role="alert"
+            className="rounded-xl border border-rose-500/35 bg-rose-950/20 p-6 shadow-lg"
+          >
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-3">
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    Unable to Load Generation Cohort
+                  </h2>
+                  <p className="mt-1 text-sm text-rose-200/90">
+                    {getErrorMessage(
+                      restoreError,
+                      `Failed to load generation cohort "${effectiveGenId}" from the backend.`
+                    )}
+                  </p>
+                  <p className="mt-2 font-mono text-xs text-rose-300/75">
+                    Requested ID: {effectiveGenId}
+                  </p>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => refetchGeneration()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/20 px-3.5 py-2 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry Cohort Load
+                </button>
+                <Link
+                  to="/candidates"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  Open Candidate Explorer
+                </Link>
+              </div>
+            </div>
+          </section>
+
+          <RecentGenerationsPicker
+            recentGenerations={telemetry?.recent_generations ?? []}
+            isLoading={isTelemetryLoading}
+            isError={isTelemetryError}
+            onRetryTelemetry={() => refetchTelemetry()}
+            onSelectGeneration={handleSelectRecentGeneration}
+          />
+        </div>
+      )}
+
+      {/* 3. NO GENERATION SELECTED STATE */}
+      {!effectiveGenId && !activeData && (
+        <div className="space-y-6">
+          <section className="rounded-xl border border-slate-800 bg-[#0b1426] p-6 shadow-lg sm:p-8">
+            <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+              <div className="max-w-2xl space-y-2">
+                <div className="inline-flex items-center gap-2 rounded-full border border-slate-700 bg-slate-900/90 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                  <Dna className="h-3.5 w-3.5 text-cyan-400" />
+                  Cohort Selection Required
+                </div>
+                <h2 className="text-xl font-bold text-white">No Generation Selected</h2>
+                <p className="text-sm leading-relaxed text-slate-300">
+                  Select a recent generation cohort below, enter an existing generation identifier,
+                  or launch candidate exploration first to inspect sequence descriptors, NetSolP
+                  solubility, and TmProt thermostability.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5">
+                <Link
+                  to="/generation"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-950/35 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-400/50 hover:bg-cyan-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
+                  Sequence Generation
+                </Link>
+                <Link
+                  to="/candidates"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  Candidate Explorer
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  navigate(
-                    activeData.generationId
-                      ? `/candidates?generation_id=${encodeURIComponent(activeData.generationId)}`
-                      : '/candidates',
-                    { state: { ...activeData } }
-                  )
-                }
-                className="gap-1.5 text-xs text-slate-700 border-slate-300 hover:bg-slate-100"
+            <form
+              onSubmit={handleManualSubmit}
+              noValidate
+              className="mt-6 rounded-xl border border-slate-800 bg-[#070e1d] p-4"
+            >
+              <label
+                htmlFor="manual-gen-id-input"
+                className="block text-xs font-semibold uppercase tracking-wider text-slate-300"
+              >
+                Load Cohort by Generation ID
+              </label>
+              <div className="mt-2 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="manual-gen-id-input"
+                    type="text"
+                    value={manualGenIdInput}
+                    onChange={(e) => {
+                      setManualGenIdInput(e.target.value);
+                      if (manualValidationError) setManualValidationError(null);
+                    }}
+                    placeholder="Enter generation ID (e.g. gen_xxxxxxxx)"
+                    aria-invalid={Boolean(manualValidationError)}
+                    aria-describedby={manualValidationError ? 'manual-gen-id-error' : undefined}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2.5 pl-9 pr-3 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-600/85 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                >
+                  Load Cohort
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {manualValidationError && (
+                <p
+                  id="manual-gen-id-error"
+                  role="alert"
+                  className="mt-2 text-xs font-medium text-rose-300"
+                >
+                  {manualValidationError}
+                </p>
+              )}
+            </form>
+          </section>
+
+          <RecentGenerationsPicker
+            recentGenerations={telemetry?.recent_generations ?? []}
+            isLoading={isTelemetryLoading}
+            isError={isTelemetryError}
+            onRetryTelemetry={() => refetchTelemetry()}
+            onSelectGeneration={handleSelectRecentGeneration}
+          />
+        </div>
+      )}
+
+      {/* 4. ZERO-CANDIDATE SAFE DISPLAY */}
+      {isZeroCandidates && (
+        <section className="rounded-xl border border-amber-500/30 bg-[#0b1426] p-6 shadow-lg sm:p-8">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <div>
+                <h2 className="text-lg font-bold text-white">Candidate Collection Is Empty</h2>
+                <p className="mt-1 text-sm text-slate-300">
+                  Generation cohort{' '}
+                  <span className="font-mono text-cyan-300">{activeGenerationId}</span> contains 0
+                  candidate sequences, so physicochemical descriptors and biophysical property
+                  predictions cannot run on this cohort.
+                </p>
+                {activeData?.structureId && (
+                  <p className="mt-2 font-mono text-xs text-slate-400">
+                    Structure ID: {activeData.structureId}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => navigateWithCohort('/candidates')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                Back to Explorer
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => {
-                  navigate(
-                    activeData.generationId
-                      ? `/structural?generation_id=${encodeURIComponent(activeData.generationId)}`
-                      : '/structural',
-                    {
-                      state: {
-                        candidates: activeData.candidates,
-                        generationId: activeData.generationId,
-                        structureId: activeData.structureId,
-                        targetSequence: activeData.targetSequence,
-                      },
-                    }
-                  );
-                }}
-                disabled={!activeData.generationId || activeData.candidates.length === 0}
-                className="gap-1.5 text-xs bg-indigo-600 hover:bg-indigo-700 text-white"
+                Back to Candidate Explorer
+              </button>
+              <Link
+                to="/generation"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-600/80 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-cyan-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
               >
-                <Boxes className="h-3.5 w-3.5" />
-                Proceed to Structural Evaluation
+                Generate Candidates
                 <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 5. ACTIVE COHORT WORKSPACE */}
+      {activeData && !isZeroCandidates && activeData.candidates && (
+        <div className="space-y-6">
+          {/* Cohort Context Strip */}
+          <section
+            aria-label="Generation Cohort Context"
+            className="rounded-xl border border-slate-800 bg-[#0b1426] p-4 shadow-lg sm:p-5"
+          >
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="rounded-lg border border-slate-800/80 bg-[#070e1d] px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Generation Cohort
+                </span>
+                <p className="mt-1 truncate font-mono text-sm font-semibold text-cyan-300">
+                  {activeGenerationId || 'Ad-hoc session'}
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-800/80 bg-[#070e1d] px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Structure Target
+                </span>
+                <p className="mt-1 truncate font-mono text-sm font-semibold text-white">
+                  {activeData.structureId || 'Not specified'}
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-800/80 bg-[#070e1d] px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Cohort Size
+                </span>
+                <p className="mt-1 font-mono text-sm font-semibold text-white">
+                  {activeData.candidates.length} candidate
+                  {activeData.candidates.length === 1 ? '' : 's'}
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-800/80 bg-[#070e1d] px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Reference Sequence
+                  </span>
+                  {activeData.targetSequence && (
+                    <button
+                      type="button"
+                      onClick={() => copyText('context-target-seq', activeData.targetSequence!)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    >
+                      {targetCopyStatus === 'copied' ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          Copied
+                        </>
+                      ) : targetCopyStatus === 'error' ? (
+                        <span className="text-rose-300">Clipboard blocked</span>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+                <p className="mt-1 truncate font-mono text-xs text-slate-300">
+                  {activeData.targetSequence
+                    ? `${activeData.targetSequence.length} AA (${activeData.targetSequence.slice(0, 18)}...)`
+                    : 'Unavailable'}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Two-Workflow Accessible Tab Bar */}
+          <div className="border-b border-slate-800">
+            <div
+              role="tablist"
+              aria-label="Property analysis workflows"
+              className="flex flex-wrap gap-2"
+            >
+              <button
+                ref={evalTabRef}
+                id="tab-evaluation"
+                role="tab"
+                type="button"
+                aria-selected={activeTab === 'evaluation'}
+                aria-controls="panel-evaluation"
+                tabIndex={activeTab === 'evaluation' ? 0 : -1}
+                onClick={() => setActiveTab('evaluation')}
+                onKeyDown={handleTabKeyDown}
+                className={`inline-flex items-center gap-2 rounded-t-xl border-x border-t px-4 py-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 sm:text-sm ${
+                  activeTab === 'evaluation'
+                    ? 'border-slate-700 bg-[#0b1426] text-cyan-300 shadow-sm'
+                    : 'border-transparent bg-transparent text-slate-400 hover:bg-slate-900/50 hover:text-slate-200'
+                }`}
+              >
+                <Dna className="h-4 w-4" />
+                Sequence Evaluation &amp; S4PRED
+              </button>
+
+              <button
+                ref={propTabRef}
+                id="tab-properties"
+                role="tab"
+                type="button"
+                aria-selected={activeTab === 'properties'}
+                aria-controls="panel-properties"
+                tabIndex={activeTab === 'properties' ? 0 : -1}
+                onClick={() => setActiveTab('properties')}
+                onKeyDown={handleTabKeyDown}
+                className={`inline-flex items-center gap-2 rounded-t-xl border-x border-t px-4 py-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 sm:text-sm ${
+                  activeTab === 'properties'
+                    ? 'border-slate-700 bg-[#0b1426] text-teal-300 shadow-sm'
+                    : 'border-transparent bg-transparent text-slate-400 hover:bg-slate-900/50 hover:text-slate-200'
+                }`}
+              >
+                <Activity className="h-4 w-4" />
+                Biophysical Properties (NetSolP &amp; TmProt)
+              </button>
             </div>
           </div>
 
-          {/* Workflow Section Switcher Tabs */}
-          <div className="flex border-b border-slate-200 bg-slate-50/50 rounded-t-lg p-1 gap-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('evaluation')}
-              className={`flex items-center gap-2 py-2 px-4 text-xs font-semibold rounded-md transition-colors ${
-                activeTab === 'evaluation'
-                  ? 'bg-white text-blue-700 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-              }`}
-            >
-              <Dna className="h-4 w-4 text-blue-600" />
-              Sequence Evaluation &amp; S4PRED
-              {batchResult && (
-                <Badge variant="outline" className="text-[10px] ml-1 text-emerald-700 border-emerald-300 bg-emerald-50">
-                  Evaluated ({batchResult.evaluations.length})
-                </Badge>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('properties')}
-              className={`flex items-center gap-2 py-2 px-4 text-xs font-semibold rounded-md transition-colors ${
-                activeTab === 'properties'
-                  ? 'bg-white text-blue-700 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-              }`}
-            >
-              <Sparkles className="h-4 w-4 text-amber-500" />
-              Biophysical Property Prediction (NetSolP &amp; TmProt)
-              {propertyStatus && (
-                <Badge variant="outline" className="text-[10px] ml-1 text-cyan-700 border-cyan-300 bg-cyan-50">
-                  {propertyStatus.completed_candidates} / {propertyStatus.total_candidates} Complete
-                </Badge>
-              )}
-            </button>
-          </div>
-
-          {/* ============================================================== */}
-          {/* TAB 1: SEQUENCE EVALUATION & S4PRED (Step 4F)                  */}
-          {/* ============================================================== */}
+          {/* TAB 1: SEQUENCE EVALUATION & S4PRED */}
           {activeTab === 'evaluation' && (
-            <div className="space-y-6">
-              {/* Evaluation Controls & Candidate Selection Card */}
-              <Card className="border border-slate-200 shadow-sm">
-                <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <CardTitle className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                        <Sliders className="h-4 w-4 text-blue-600" />
-                        Batch Evaluation Controls &amp; Candidate Selection
-                      </CardTitle>
-                      <CardDescription className="text-xs text-slate-500 mt-0.5">
-                        Select candidate variants to evaluate and configure secondary-structure prediction options.
-                      </CardDescription>
-                    </div>
+            <div
+              id="panel-evaluation"
+              role="tabpanel"
+              aria-labelledby="tab-evaluation"
+              className="space-y-6"
+            >
+              {/* Transient Session Disclosure */}
+              <div className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-[#070e1d] px-4 py-3 text-xs text-slate-300">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+                <p>
+                  <strong className="font-semibold text-white">Session-only computation:</strong>{' '}
+                  Biopython ProtParam descriptors and S4PRED secondary-structure tracks are computed
+                  on demand and retained only in the active session state (unlike NetSolP and
+                  TmProt results, which persist in the database).
+                </p>
+              </div>
 
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-xs font-mono">
-                        {selectedIds.size} of {activeData.candidates.length} Candidates Selected
-                      </Badge>
-                    </div>
-                  </div>
-                </CardHeader>
-
-                <CardContent className="p-4 space-y-4">
-                  {/* Selection Actions Toolbar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 pb-2 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={handleSelectAll}
-                        className="text-xs h-7 px-2.5 gap-1.5 text-slate-700"
-                      >
-                        <CheckSquare className="h-3.5 w-3.5" />
-                        Select All
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={handleClearSelection}
-                        className="text-xs h-7 px-2.5 gap-1.5 text-slate-700"
-                      >
-                        <Square className="h-3.5 w-3.5" />
-                        Clear Selection
-                      </Button>
-                    </div>
-
-                    {/* S4PRED Toggle */}
-                    <label className="flex items-center gap-2 cursor-pointer select-none text-xs text-slate-800">
-                      <input
-                        type="checkbox"
-                        checked={predictSecondaryStructure}
-                        onChange={(e) => setPredictSecondaryStructure(e.target.checked)}
-                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                      />
-                      <span className="font-semibold flex items-center gap-1 text-indigo-900">
-                        <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-                        Run S4PRED Secondary Structure Prediction
-                      </span>
-                    </label>
+              {/* Candidate Selector & Evaluation Controls */}
+              <section className="rounded-xl border border-slate-800 bg-[#0b1426] p-5 shadow-lg sm:p-6">
+                <div className="flex flex-col gap-4 border-b border-slate-800 pb-4 lg:flex-row lg:items-center lg:justify-between">
+                  <div>
+                    <h2 className="text-base font-semibold text-white">
+                      Batch Sequence Evaluation Controls
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-300">
+                      Select candidates from this cohort to compute molecular weight, theoretical
+                      pI, GRAVY, instability index (Guruprasad), aromaticity, and optional S4PRED
+                      3-state secondary structure (H / E / C).
+                    </p>
                   </div>
 
-                  {/* S4PRED Explanation Note */}
-                  {predictSecondaryStructure && (
-                    <div className="p-3 rounded-lg border border-indigo-100 bg-indigo-50/50 text-[11px] text-indigo-900 leading-relaxed flex items-start gap-2">
-                      <Info className="h-4 w-4 text-indigo-500 shrink-0 mt-0.5" />
-                      <div>
-                        <strong>S4PRED Neural Predictor Enabled:</strong> Evaluates single-sequence 3-state secondary structure
-                        propensities (Helix, Strand, Coil) using the local 5-checkpoint AWD-GRU ensemble.
-                        Computes per-residue confidence scores (0–9) and compares against native backbone coordinates (P-SEA) when available.
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Candidate Selection Chips Grid */}
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 block">
-                      Select Candidates ({selectedIds.size} selected):
-                    </span>
-                    <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2.5 rounded-lg border border-slate-200 bg-slate-50/40">
-                      {activeData.candidates.map((cand) => {
-                        const isChecked = selectedIds.has(cand.candidate_id);
-                        return (
-                          <button
-                            key={cand.candidate_id}
-                            type="button"
-                            onClick={() => handleToggleCandidate(cand.candidate_id)}
-                            className={`text-xs px-2.5 py-1 rounded-md border font-mono transition-colors flex items-center gap-1.5 ${
-                              isChecked
-                                ? 'bg-blue-50 text-blue-800 border-blue-300 font-semibold'
-                                : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'
-                            }`}
-                          >
-                            {isChecked ? (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-blue-600 shrink-0" />
-                            ) : (
-                              <div className="h-3.5 w-3.5 rounded-full border border-slate-300 shrink-0" />
-                            )}
-                            <span>{cand.candidate_id}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Error Display */}
-                  {evaluateMutation.isError && (
-                    <Alert variant="destructive">
-                      <AlertCircle className="h-4 w-4" />
-                      <AlertTitle>Batch Evaluation Failed</AlertTitle>
-                      <AlertDescription>
-                        {evaluateMutation.error?.message || 'An unexpected error occurred during batch sequence evaluation.'}
-                      </AlertDescription>
-                    </Alert>
-                  )}
-
-                  {/* Action Button Bar */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                    <div className="text-xs text-slate-500">
-                      {selectedIds.size === 0 ? (
-                        <span className="text-amber-700 font-medium">Please select at least 1 candidate to run evaluation.</span>
-                      ) : (
-                        <span>Ready to evaluate {selectedIds.size} candidate{selectedIds.size === 1 ? '' : 's'}.</span>
-                      )}
-                    </div>
-
-                    <Button
-                      onClick={handleRunEvaluation}
-                      disabled={selectedIds.size === 0 || evaluateMutation.isPending}
-                      className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-5 shadow-xs"
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleSelectAll}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                     >
-                      {evaluateMutation.isPending ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          Evaluating Candidates...
-                        </>
-                      ) : (
-                        <>
-                          <Activity className="h-3.5 w-3.5" />
-                          Evaluate {selectedIds.size} Candidate{selectedIds.size === 1 ? '' : 's'}
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </>
-                      )}
-                    </Button>
+                      <CheckSquare className="h-3.5 w-3.5 text-cyan-400" />
+                      Select All ({activeData.candidates.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearSelection}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    >
+                      <Square className="h-3.5 w-3.5 text-slate-400" />
+                      Clear
+                    </button>
                   </div>
-                </CardContent>
-              </Card>
+                </div>
 
-              {/* Results Area */}
+                {/* Selectable Candidate Chips */}
+                <div
+                  role="group"
+                  aria-label="Select candidates for batch evaluation"
+                  className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
+                >
+                  {activeData.candidates.map((cand) => {
+                    const isChecked = selectedIds.has(cand.candidate_id);
+                    return (
+                      <label
+                        key={cand.candidate_id}
+                        className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors focus-within:ring-2 focus-within:ring-cyan-400 ${
+                          isChecked
+                            ? 'border-cyan-500/45 bg-cyan-950/35 text-white'
+                            : 'border-slate-800 bg-[#070e1d] text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleCandidate(cand.candidate_id)}
+                            className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-400"
+                          />
+                          <span className="truncate font-mono font-medium">
+                            {cand.candidate_id}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                          {cand.sequence_length} AA
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {/* S4PRED Toggle & Run Button */}
+                <div className="mt-5 flex flex-col gap-3 border-t border-slate-800 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={predictSS}
+                      onChange={(e) => setPredictSS(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-400"
+                    />
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <Cpu className="h-3.5 w-3.5 text-cyan-400" />
+                      Run S4PRED Secondary Structure Prediction (H / E / C)
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={selectedIds.size === 0 || evaluateMutation.isPending}
+                    onClick={() => evaluateMutation.mutate()}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg border border-cyan-500/40 bg-gradient-to-r from-cyan-600 to-teal-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition-all hover:from-cyan-500 hover:to-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {evaluateMutation.isPending ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
+                        Evaluating {selectedIds.size} Sequence{selectedIds.size === 1 ? '' : 's'}...
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-4 w-4" />
+                        Evaluate Selected ({selectedIds.size})
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {evaluateMutation.isError && (
+                  <div
+                    role="alert"
+                    className="mt-4 flex items-start gap-2.5 rounded-lg border border-rose-500/35 bg-rose-950/30 p-3 text-xs text-rose-200"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span>
+                      {getErrorMessage(
+                        evaluateMutation.error,
+                        'Sequence batch evaluation failed. Verify backend availability and try again.'
+                      )}
+                    </span>
+                  </div>
+                )}
+              </section>
+
+              {/* Batch Evaluation Results */}
               {batchResult && (
                 <div className="space-y-6">
                   <EvaluationOverviewCard batchResult={batchResult} />
 
-                  <CandidateEvaluationTable
-                    evaluations={batchResult.evaluations}
-                    selectedCandidateId={selectedCandidate?.candidate_id || null}
-                    onSelectCandidate={handleSelectTableCandidate}
-                  />
+                  <div className="space-y-6">
+                    <CandidateEvaluationTable
+                      evaluations={batchResult.evaluations}
+                      selectedCandidateId={selectedCandidateId}
+                      onSelectCandidate={(cand) => setSelectedCandidateId(cand.candidate_id)}
+                    />
+                    {selectedCandidate ? (
+                      <CandidateSequenceDetailCard candidate={selectedCandidate} />
+                    ) : (
+                      <div className="rounded-xl border border-slate-800 bg-[#0b1426] p-8 text-center shadow-lg">
+                        <Dna className="mx-auto mb-3 h-7 w-7 text-slate-500" />
+                        <p className="text-sm font-semibold text-white">
+                          No Candidate Selected
+                        </p>
+                        <p className="mt-1 text-xs text-slate-400">
+                          Select an evaluated sequence from the table to inspect amino-acid
+                          composition, reference alignment, and S4PRED secondary structure.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
-                  {selectedCandidate && (
-                    <CandidateSequenceDetailCard candidate={selectedCandidate} />
-                  )}
+          {/* TAB 2: BIOPHYSICAL PROPERTIES (NETSOLP & TMPROT) */}
+          {activeTab === 'properties' && (
+            <div
+              id="panel-properties"
+              role="tabpanel"
+              aria-labelledby="tab-properties"
+              className="space-y-6"
+            >
+              {/* Persisted Status Error Alert (if query failed) */}
+              {isPropertyStatusError && (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-3 rounded-xl border border-rose-500/35 bg-rose-950/25 p-4 text-xs text-rose-200 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <div>
+                      <p className="font-semibold text-white">
+                        Unable to retrieve persisted property predictions
+                      </p>
+                      <p className="mt-0.5 text-rose-200/85">
+                        {getErrorMessage(
+                          propertyStatusError,
+                          'Could not query saved NetSolP/TmProt status for this generation cohort.'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => refetchPropertyStatus()}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry Status Load
+                  </button>
                 </div>
               )}
 
-              {/* Scientific Interpretation Safeguards & Limitations Card */}
-              <Card className="border border-slate-200 bg-slate-50/60 shadow-xs">
-                <CardHeader className="pb-2">
-                  <div className="flex items-center gap-2 text-slate-800">
-                    <ShieldAlert className="h-4 w-4 text-blue-600" />
-                    <CardTitle className="text-xs font-semibold uppercase tracking-wider text-slate-700">
-                      Scientific Methodology, Assumptions &amp; Disclosures
-                    </CardTitle>
+              {/* Scientific Grounding & Thermodynamic Note (Plain Unicode, No Raw LaTeX) */}
+              <div className="rounded-xl border border-slate-800 bg-[#070e1d] px-4 py-3 text-xs text-slate-300">
+                <div className="flex items-start gap-2.5">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-teal-400" />
+                  <div className="space-y-1">
+                    <p>
+                      <strong className="font-semibold text-white">
+                        Complementary biophysical objectives:
+                      </strong>{' '}
+                      NetSolP evaluates cellular solubility and usability propensity (CPU runtime,
+                      1–1022 AA), whereas TmProt predicts melting temperature Tm (via GPU/Colab,
+                      20–510 AA).
+                    </p>
+                    <p className="text-slate-400">
+                      Thermodynamic folding stability (ΔG) and folding kinetics are not directly
+                      computed on this screen; refer to TmProt RMSE disclaimers (~14–15 °C benchmark
+                      spread) before making experimental decisions.
+                    </p>
                   </div>
-                </CardHeader>
-                <CardContent className="text-xs text-slate-600 space-y-2 leading-relaxed">
-                  <p>
-                    <strong>In Silico Sequence Metrics:</strong> Molecular weight, GRAVY, theoretical isoelectric point (pI), and amino acid composition are computed deterministically via standard ProtParam models. They represent purely theoretical sequence-based properties and <strong>do not reflect wet-lab experimentally measured values</strong>.
-                  </p>
-                  <p>
-                    <strong>Guruprasad Instability Index:</strong> The instability index is an empirical sequence heuristic derived from dipeptide half-life statistical correlations (Guruprasad et al. 1990). A score &lt; 40.0 indicates predicted in vitro stability, but <strong>does not establish thermodynamic folding stability ($\Delta G$) or thermal denaturation resistance ($T_m$)</strong>.
-                  </p>
-                  <p>
-                    <strong>S4PRED Secondary Structure:</strong> Predictions are generated using an AWD-GRU neural network ensemble operating strictly on 1D sequence patterns without MSA or 3D coordinate relaxation. Confidence scores (0–9) represent model softmax certainty, not physical rigidity or folding cooperativity.
-                  </p>
-                  <p className="text-slate-500 text-[11px] pt-1 border-t border-slate-200">
-                    Passing in silico sequence evaluation does not guarantee biological activity, aqueous solubility, non-toxicity, or experimental expression success.
-                  </p>
-                </CardContent>
-              </Card>
+                </div>
+              </div>
+
+              {/* Dual Prediction Workflow Cards */}
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                <SolubilityPredictionCard
+                  generationId={activeGenerationId || ''}
+                  candidatesCount={activeData.candidates.length}
+                  latestBatch={latestPropertyBatch}
+                  onSuccess={handlePropertyBatchSuccess}
+                />
+                <ThermostabilityColabCard
+                  generationId={activeGenerationId || ''}
+                  candidatesCount={activeData.candidates.length}
+                  latestBatch={latestPropertyBatch}
+                  onSuccess={handlePropertyBatchSuccess}
+                />
+              </div>
+
+              {/* Candidate Property Comparison Table */}
+              <PropertyComparisonTable
+                candidates={activeData.candidates}
+                propertyBatch={latestPropertyBatch}
+                targetSequence={activeData.targetSequence}
+                isLoading={isLoadingPropertyStatus || isFetchingPropertyStatus}
+              />
             </div>
           )}
 
-          {/* ============================================================== */}
-          {/* TAB 2: BIOPHYSICAL PROPERTY PREDICTION (Step 4G)               */}
-          {/* ============================================================== */}
-          {activeTab === 'properties' && (
-            <div className="space-y-6">
-              {!generationId ? (
-                /* Missing Generation ID Notice */
-                <Alert variant="warning" className="border-amber-200 bg-amber-50">
-                  <AlertTriangle className="h-4 w-4 text-amber-600" />
-                  <AlertTitle className="text-amber-900 font-semibold text-xs">
-                    Generation Context Required
-                  </AlertTitle>
-                  <AlertDescription className="text-amber-800 text-xs mt-1 leading-relaxed">
-                    Biophysical property prediction (NetSolP aqueous solubility and TmProt thermostability)
-                    requires an active baseline generation ID to lookup candidate variants and durably persist predictions.
-                    Please return to the generation workflow and open the property page directly from your generated candidates.
-                  </AlertDescription>
-                  <div className="mt-3">
-                    <Button
-                      onClick={() => navigate('/generation')}
-                      className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-8 px-3"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      Go to Sequence Generation
-                    </Button>
-                  </div>
-                </Alert>
-              ) : (
-                <>
-                  {/* Status & Refresh Bar */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 bg-white shadow-xs text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="text-slate-500">Target Generation ID:</span>
-                      <span className="font-mono font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                        {generationId}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {propertyStatus?.timestamp && (
-                        <span className="text-slate-400 text-[11px]">
-                          Last refreshed: {new Date(propertyStatus.timestamp).toLocaleTimeString()}
-                        </span>
-                      )}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => refetchPropertyStatus()}
-                        disabled={isFetchingPropertyStatus}
-                        className="gap-1.5 text-xs h-8 text-slate-700 border-slate-300 hover:bg-slate-100"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 text-slate-600 ${isFetchingPropertyStatus ? 'animate-spin' : ''}`} />
-                        Refresh Property Status
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Two-Column Grid: NetSolP and TmProt Colab */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <SolubilityPredictionCard
-                      generationId={generationId}
-                      candidatesCount={activeData.candidates.length}
-                      latestBatch={latestPropertyBatch}
-                      onSuccess={handlePropertyBatchSuccess}
-                    />
-
-                    <ThermostabilityColabCard
-                      generationId={generationId}
-                      candidatesCount={activeData.candidates.length}
-                      latestBatch={latestPropertyBatch}
-                      onSuccess={handlePropertyBatchSuccess}
-                    />
-                  </div>
-
-                  {/* Unified Candidate Property Comparison Table */}
-                  <PropertyComparisonTable
-                    candidates={activeData.candidates}
-                    propertyBatch={latestPropertyBatch}
-                    isLoading={isLoadingPropertyStatus || isFetchingPropertyStatus}
-                  />
-
-                  {/* Stage 04 Pareto Ranking Navigation Card */}
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-lg border border-indigo-200 bg-indigo-50/70 shadow-xs">
-                    <div>
-                      <h4 className="text-sm font-semibold text-indigo-900 flex items-center gap-2">
-                        <TrendingUp className="h-4 w-4 text-indigo-600" />
-                        Ready for Multi-Objective Pareto Ranking ({activeData.candidates.length} Candidates)
-                      </h4>
-                      <p className="text-xs text-indigo-700 mt-1 leading-relaxed">
-                        Execute non-dominated sorting under Profile A: simultaneously maximize NetSolP solubility and TmProt thermostability (°C) with duplicate sequence coalescence.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        onClick={() => {
-                          navigate(
-                            activeData.generationId
-                              ? `/ranking?generation_id=${encodeURIComponent(activeData.generationId)}`
-                              : '/ranking',
-                            {
-                              state: {
-                                candidates: activeData.candidates,
-                                generationId: activeData.generationId,
-                                structureId: activeData.structureId,
-                                targetSequence: activeData.targetSequence,
-                              },
-                            }
-                          );
-                        }}
-                        disabled={!activeData.generationId || activeData.candidates.length === 0}
-                        className="gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-9 px-4 font-medium"
-                      >
-                        <TrendingUp className="h-4 w-4" />
-                        Proceed to Pareto Ranking
-                        <ArrowRight className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Downstream Stage 05 Structural Navigation Card */}
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-lg border border-indigo-200 bg-indigo-50/60 shadow-xs">
-                    <div>
-                      <h4 className="text-sm font-semibold text-indigo-900 flex items-center gap-2">
-                        <Boxes className="h-4 w-4 text-indigo-600" />
-                        Ready for 3D Structural Evaluation ({activeData.candidates.length} Candidates)
-                      </h4>
-                      <p className="text-xs text-indigo-700 mt-1 leading-relaxed">
-                        Proceed to Stage 05 to export/import ESMFold predicted 3D structures and compute Kabsch superposition, C-alpha RMSD, and TM-score.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        onClick={() => {
-                          navigate(
-                            activeData.generationId
-                              ? `/structural?generation_id=${encodeURIComponent(activeData.generationId)}`
-                              : '/structural',
-                            {
-                              state: {
-                                candidates: activeData.candidates,
-                                generationId: activeData.generationId,
-                                structureId: activeData.structureId,
-                                targetSequence: activeData.targetSequence,
-                              },
-                            }
-                          );
-                        }}
-                        disabled={!activeData.generationId || activeData.candidates.length === 0}
-                        className="gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-9 px-4 font-medium"
-                      >
-                        <Boxes className="h-4 w-4" />
-                        Proceed to Structural Evaluation
-                        <ArrowRight className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-                </>
-              )}
+          {/* Persistent Downstream Navigation Bar (Visible Across Both Tabs) */}
+          <nav
+            aria-label="Property analysis workflow navigation"
+            className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#0b1426] p-4 shadow-lg sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p className="text-xs text-slate-300">
+              Continue downstream evaluation for cohort{' '}
+              <span className="font-mono font-semibold text-cyan-300">{activeGenerationId}</span>
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => navigateWithCohort('/candidates')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to Candidate Explorer
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateWithCohort('/structural')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-950/35 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-400/50 hover:bg-cyan-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <Box className="h-3.5 w-3.5 text-cyan-300" />
+                Structural Evaluation
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateWithCohort('/ranking')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-400/40 bg-gradient-to-r from-cyan-600 to-teal-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:from-cyan-500 hover:to-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                Proceed to Pareto Ranking
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
             </div>
-          )}
+          </nav>
         </div>
       )}
     </PageContainer>
   );
-};
-
-export default PropertiesPage;
+}

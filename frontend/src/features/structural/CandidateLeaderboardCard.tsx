@@ -1,31 +1,37 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useQuery } from '@tanstack/react-query';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import {
-  CandidateRecord,
-  BatchPropertyPredictionResponse,
-  CandidatePropertyPredictionResult,
-  ColabPredictionStatusResponse,
-  GenerationStructuralEvaluationResponse,
-  CandidateStructuralEvaluationItem,
-} from '@/types/api';
-import {
-  getPropertyPredictionStatus,
-  getColabPredictionStatus,
-  getCandidateStructuralEvaluation,
-} from '@/services/apiServices';
-import { getLatestRanking } from '@/services/rankingService';
+  AlertCircle,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Award,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  Copy,
+  Dna,
+  Download,
+  Droplets,
+  Info,
+  Layers,
+  Loader2,
+  RefreshCw,
+  Search,
+  Sparkles,
+} from 'lucide-react';
 import {
   getAllProfiles,
-  getProfileById,
   getDefaultProfileId,
+  getProfileById,
   getRankingQueryKey,
 } from '@/config/rankingProfiles';
-import type { ParetoRankingResponse } from '@/types/ranking';
+import { useCopyFeedback } from '@/features/candidates';
 import {
   ParetoExplanationCard,
   ParetoScatterPlot,
@@ -34,34 +40,57 @@ import {
   type WhyOptimalCandidateContext,
 } from '@/features/ranking';
 import {
-  BarChart3,
-  Search,
-  ArrowUpDown,
-  ArrowUp,
-  ArrowDown,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Check,
-  Download,
-  RefreshCw,
-  Loader2,
-  Info,
-  AlertCircle,
-  AlertTriangle,
-  Dna,
-  Compass,
-  Droplets,
-  Award,
-  Layers,
-  Sparkles,
-  CheckCircle2,
-} from 'lucide-react';
+  getCandidateStructuralEvaluation,
+  getColabPredictionStatus,
+  getPropertyPredictionStatus,
+} from '@/services/apiServices';
+import { getLatestRanking } from '@/services/rankingService';
+import type {
+  BatchPropertyPredictionResponse,
+  CandidatePropertyPredictionResult,
+  CandidateRecord,
+  CandidateStructuralEvaluationItem,
+  ColabPredictionStatusResponse,
+  GenerationStructuralEvaluationResponse,
+} from '@/types/api';
+import type { ParetoRankingResponse } from '@/types/ranking';
 
 interface CandidateLeaderboardCardProps {
   generationId: string;
   candidates: CandidateRecord[];
   structuralEvaluationResult?: GenerationStructuralEvaluationResponse | null;
+  selectedProfileId?: string;
+  onSelectProfile?: (profileId: string) => void;
+}
+
+/**
+ * Formats batch property summary telemetry without rendering NaN when required counts are absent.
+ */
+export function formatPropertyBatchCountSummary(
+  completed: unknown,
+  partiallyCompleted: unknown,
+  total: unknown
+): string | null {
+  const isValidCount = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+  if (!isValidCount(completed) || !isValidCount(partiallyCompleted) || !isValidCount(total)) {
+    return null;
+  }
+  return `${completed + partiallyCompleted}/${total} Loaded`;
+}
+
+/**
+ * Formats ESMFold imported counts safely without rendering NaN or undefined strings.
+ */
+export function formatImportedCountSummary(predicted: unknown, total: unknown): string | null {
+  const isValidCount = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+  if (!isValidCount(predicted) || !isValidCount(total)) {
+    return null;
+  }
+  return `${predicted}/${total} Imported`;
 }
 
 export interface JoinedCandidateLeaderboardRow {
@@ -76,24 +105,24 @@ export interface JoinedCandidateLeaderboardRow {
 
   // NetSolP Solubility
   solubilityScore: number | null;
-  solubilityStatus: string; // 'predicted' | 'skipped' | 'failed' | 'not_evaluated'
+  solubilityStatus: string;
   solubilityProvenance?: Record<string, unknown> | null;
 
   // TmProt Thermostability
-  tmScore: number | null; // melting temp in °C
-  tmStatus: string; // 'predicted' | 'skipped' | 'failed' | 'not_evaluated'
+  tmScore: number | null;
+  tmStatus: string;
   tmProvenance?: Record<string, unknown> | null;
 
   // ESMFold Colab Status
-  colabStructureStatus: string; // 'completed' | 'imported' | 'pending' | 'failed' | 'not_submitted' | 'unavailable'
+  colabStructureStatus: string;
 
   // Structural Evaluation
-  structuralStatus: string; // 'evaluated' | 'skipped' | 'failed' | 'not_available'
+  structuralStatus: string;
   alignedRmsd: number | null;
   fixedAlignmentTmScore: number | null;
   alignmentLength: number | null;
-  sequenceIdentity: number | null; // target-normalized (0.0 - 1.0)
-  meanPlddt: number | null; // computational confidence (0.0 - 100.0)
+  sequenceIdentity: number | null;
+  meanPlddt: number | null;
   structuralWarnings: string[];
   structuralSkipReason: string | null;
   structuralErrorMessage: string | null;
@@ -130,24 +159,11 @@ export interface StructuralHydrationResult {
   retrievalErrorSummary: string | null;
 }
 
-/**
- * Absolute maximum concurrent GET requests allowed for structural evaluation hydration.
- * Hard limit of 4 prevents SQLite database lock contention and backend resource saturation.
- */
 const ABSOLUTE_MAX_CONCURRENCY = 4;
 
 /**
  * Bounded concurrency worker to fetch individual candidate structural evaluations
  * when generation-level evaluation response is not yet in memory.
- *
- * Hard concurrency ceiling:
- * Regardless of the concurrency argument passed by caller (e.g. 1, 4, 8, 100, NaN, negative),
- * concurrent requests are clamped strictly to [1, 4] and bounded by candidate collection size.
- *
- * Strict Error Sanitization:
- * Distinguishes HTTP 404 (cleanly unavailable) from non-404 failures.
- * Non-404 failures use strictly controlled, non-sensitive categories without exposing
- * raw backend response payloads, paths, or exception text.
  */
 export async function fetchIndividualStructuralEvaluationsBounded(
   candidateIds: string[],
@@ -167,11 +183,8 @@ export async function fetchIndividualStructuralEvaluationsBounded(
     };
   }
 
-  // 1. Enforce absolute concurrency bounds: clamp to [1, 4] and handle invalid/non-finite inputs safely
   const parsedConcurrency =
-    typeof concurrency === 'number' && Number.isFinite(concurrency)
-      ? Math.floor(concurrency)
-      : 4;
+    typeof concurrency === 'number' && Number.isFinite(concurrency) ? Math.floor(concurrency) : 4;
   const clampedConcurrency = Math.max(1, Math.min(ABSOLUTE_MAX_CONCURRENCY, parsedConcurrency));
   const actualWorkers = Math.min(clampedConcurrency, candidateIds.length);
 
@@ -183,7 +196,6 @@ export async function fetchIndividualStructuralEvaluationsBounded(
       if (!id) break;
       try {
         const item = await getCandidateStructuralEvaluation(id);
-        // Case A: Valid HTTP 200 response with non-empty candidate_id
         if (
           item &&
           typeof item === 'object' &&
@@ -192,23 +204,19 @@ export async function fetchIndividualStructuralEvaluationsBounded(
         ) {
           items.set(item.candidate_id, item);
         } else {
-          // Unexpected or malformed response shape
           retrievalFailureCount++;
           failureReasons.add('Malformed evaluation response');
         }
       } catch (err: unknown) {
-        // Extract HTTP status code from normalized Error or raw AxiosError
         const status =
           (err as { status?: number })?.status ??
           (axios.isAxiosError(err) ? err.response?.status : undefined) ??
-          ((err as { originalError?: { response?: { status?: number } } })?.originalError?.response?.status);
+          (err as { originalError?: { response?: { status?: number } } })?.originalError?.response
+            ?.status;
 
         if (status === 404) {
-          // Case B: HTTP 404 - Cleanly unavailable (not evaluated / no persisted record)
-          // Do not treat as network/server failure; do not add to failureReasons
           notFoundCount++;
         } else {
-          // Case C: Non-404 failures (strictly controlled, sanitized messages only)
           retrievalFailureCount++;
           let controlledReason: string;
 
@@ -221,15 +229,16 @@ export async function fetchIndividualStructuralEvaluationsBounded(
               controlledReason = `Unexpected response status (HTTP ${status})`;
             }
           } else {
-            // Check for timeout or connectivity errors without reading arbitrary raw strings
             const isTimeout =
               (axios.isAxiosError(err) && err.code === 'ECONNABORTED') ||
-              ((err as { originalError?: { code?: string } })?.originalError?.code === 'ECONNABORTED') ||
+              (err as { originalError?: { code?: string } })?.originalError?.code ===
+                'ECONNABORTED' ||
               (err instanceof Error && err.message.toLowerCase().includes('timed out'));
 
             const isNetworkError =
-              (axios.isAxiosError(err) && (err.code === 'ERR_NETWORK' || (Boolean(err.request) && !err.response))) ||
-              ((err as { originalError?: { request?: unknown; response?: unknown } })?.originalError?.request &&
+              (axios.isAxiosError(err) &&
+                (err.code === 'ERR_NETWORK' || (Boolean(err.request) && !err.response))) ||
+              (Boolean((err as { originalError?: { request?: unknown } })?.originalError?.request) &&
                 !(err as { originalError?: { response?: unknown } })?.originalError?.response) ||
               (err instanceof Error &&
                 (err.message.includes('Cannot connect') || err.message.includes('Network Error')));
@@ -253,9 +262,7 @@ export async function fetchIndividualStructuralEvaluationsBounded(
   await Promise.all(workers);
 
   const retrievalErrorSummary =
-    retrievalFailureCount > 0
-      ? Array.from(failureReasons).slice(0, 3).join('; ')
-      : null;
+    retrievalFailureCount > 0 ? Array.from(failureReasons).slice(0, 3).join('; ') : null;
 
   return {
     items,
@@ -265,10 +272,6 @@ export async function fetchIndividualStructuralEvaluationsBounded(
   };
 }
 
-/**
- * Null-safe numeric comparator placing null/undefined/non-finite values at the bottom
- * regardless of ascending or descending sort direction.
- */
 function compareNumeric(
   aVal: number | null | undefined,
   bVal: number | null | undefined,
@@ -278,40 +281,62 @@ function compareNumeric(
   const bValid = bVal !== null && bVal !== undefined && Number.isFinite(bVal);
 
   if (!aValid && !bValid) return 0;
-  if (!aValid) return 1; // missing values always at bottom
-  if (!bValid) return -1; // missing values always at bottom
+  if (!aValid) return 1;
+  if (!bValid) return -1;
 
-  return direction === 'asc' ? (aVal as number) - (bVal as number) : (bVal as number) - (aVal as number);
+  return direction === 'asc'
+    ? (aVal as number) - (bVal as number)
+    : (bVal as number) - (aVal as number);
 }
 
 export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> = ({
   generationId,
   candidates,
   structuralEvaluationResult,
+  selectedProfileId: controlledProfileId,
+  onSelectProfile,
 }) => {
-  // State: Sorting
+  const { copyText, getStatus } = useCopyFeedback();
+
   const [sortField, setSortField] = useState<SortField>('original');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
 
-  // State: Profile Selection & Pareto Filter
-  const [selectedProfileId, setSelectedProfileId] = useState<string>(getDefaultProfileId());
-  const [paretoFilter, setParetoFilter] = useState<'all' | 'front_1' | 'ranked' | 'ineligible'>('all');
+  const [internalProfileId, setInternalProfileId] = useState<string>(getDefaultProfileId());
+  const selectedProfileId = controlledProfileId ?? internalProfileId;
+  const setSelectedProfileId = (nextProfileId: string) => {
+    setInternalProfileId(nextProfileId);
+    onSelectProfile?.(nextProfileId);
+  };
+  const [paretoFilter, setParetoFilter] = useState<'all' | 'front_1' | 'ranked' | 'ineligible'>(
+    'all'
+  );
 
-  // State: Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [generatorFilter, setGeneratorFilter] = useState<string>('all');
   const [validationFilter, setValidationFilter] = useState<string>('all');
   const [structuralFilter, setStructuralFilter] = useState<string>('all');
   const [noveltyFilter, setNoveltyFilter] = useState<string>('all');
 
-  // State: Inspection & UI
   const [expandedCandidateId, setExpandedCandidateId] = useState<string | null>(null);
-  const [copiedCandidateId, setCopiedCandidateId] = useState<string | null>(null);
-  const [copiedFastaId, setCopiedFastaId] = useState<string | null>(null);
+  const [savedFastaId, setSavedFastaId] = useState<string | null>(null);
   const [whyOptimalTarget, setWhyOptimalTarget] = useState<WhyOptimalCandidateContext | null>(null);
   const [showScatterPlot, setShowScatterPlot] = useState<boolean>(true);
 
-  // 1. Query: Persisted Property Predictions (NetSolP + TmProt)
+  const fastaTimerRef = useRef<number | null>(null);
+  const revokeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setExpandedCandidateId(null);
+    setWhyOptimalTarget(null);
+  }, [generationId]);
+
+  useEffect(() => {
+    return () => {
+      if (fastaTimerRef.current !== null) window.clearTimeout(fastaTimerRef.current);
+      if (revokeTimerRef.current !== null) window.clearTimeout(revokeTimerRef.current);
+    };
+  }, []);
+
   const {
     data: propertyBatch,
     isFetching: isFetchingProperties,
@@ -329,7 +354,6 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     staleTime: 30000,
   });
 
-  // 2. Query: Persisted ESMFold Colab Prediction Status
   const {
     data: predictionStatus,
     isFetching: isFetchingPredictionStatus,
@@ -347,19 +371,21 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     staleTime: 30000,
   });
 
-  // 3. Query: Bounded individual structural evaluation hydration (used if batch result unavailable)
   const {
     data: hydratedStructuralResult,
     isFetching: isFetchingHydration,
     refetch: refetchHydration,
   } = useQuery<StructuralHydrationResult>({
     queryKey: ['hydratedStructuralEvaluations', generationId, candidates.length],
-    queryFn: () => fetchIndividualStructuralEvaluationsBounded(candidates.map((c) => c.candidate_id), 4),
+    queryFn: () =>
+      fetchIndividualStructuralEvaluationsBounded(
+        candidates.map((c) => c.candidate_id),
+        4
+      ),
     enabled: Boolean(!structuralEvaluationResult && generationId && candidates.length > 0),
     staleTime: 60000,
   });
 
-  // 4. Query: Latest Pareto Ranking for active profile
   const {
     data: rankingData,
     isFetching: isFetchingRanking,
@@ -377,7 +403,6 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     retry: false,
   });
 
-  // Structural items map resolution
   const structuralMap = useMemo(() => {
     const map = new Map<string, CandidateStructuralEvaluationItem>();
     if (structuralEvaluationResult?.items && structuralEvaluationResult.items.length > 0) {
@@ -392,7 +417,6 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     return map;
   }, [structuralEvaluationResult, hydratedStructuralResult]);
 
-  // Joined Candidate View Model
   const joinedRows: JoinedCandidateLeaderboardRow[] = useMemo(() => {
     const propertyMap = new Map<string, CandidatePropertyPredictionResult>();
     if (propertyBatch?.items) {
@@ -403,13 +427,15 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
 
     const candidateColabStatusMap = predictionStatus?.candidates_status || {};
 
-    // Map ranked and ineligible candidates from ranking data
-    const rankedCandidateMap = new Map<string, {
-      pareto_rank: number;
-      pareto_front: number;
-      is_non_dominated: boolean;
-      crowding_distance?: number | null;
-    }>();
+    const rankedCandidateMap = new Map<
+      string,
+      {
+        pareto_rank: number;
+        pareto_front: number;
+        is_non_dominated: boolean;
+        crowding_distance?: number | null;
+      }
+    >();
     const ineligibleCandidateMap = new Map<string, string>();
 
     if (rankingData?.candidates) {
@@ -437,53 +463,75 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
       const propResult = propertyMap.get(cand.candidate_id);
       const structResult = structuralMap.get(cand.candidate_id);
 
-      // NetSolP
       const solResult = propResult?.solubility ?? null;
       const solScore =
-        solResult && solResult.status === 'predicted' && solResult.raw_score !== null && Number.isFinite(solResult.raw_score)
+        solResult &&
+        solResult.status === 'predicted' &&
+        solResult.raw_score !== null &&
+        Number.isFinite(solResult.raw_score)
           ? solResult.raw_score
           : null;
       const solStatus = solResult ? solResult.status : 'not_evaluated';
 
-      // TmProt
       const tmResult = propResult?.thermostability ?? null;
       const tmScore =
-        tmResult && tmResult.status === 'predicted' && tmResult.raw_score !== null && Number.isFinite(tmResult.raw_score)
+        tmResult &&
+        tmResult.status === 'predicted' &&
+        tmResult.raw_score !== null &&
+        Number.isFinite(tmResult.raw_score)
           ? tmResult.raw_score
           : null;
       const tmStatus = tmResult ? tmResult.status : 'not_evaluated';
 
-      // ESMFold structure status from Colab status response
-      const colabStatus = candidateColabStatusMap[cand.candidate_id] || cand.structure_prediction_status || 'unavailable';
+      const colabStatus =
+        candidateColabStatusMap[cand.candidate_id] ||
+        cand.structure_prediction_status ||
+        'unavailable';
 
-      // Structural Evaluation metrics
       const structStatus = structResult ? structResult.status : 'not_available';
       const rmsd =
-        structResult && structResult.status === 'evaluated' && structResult.aligned_rmsd !== null && Number.isFinite(structResult.aligned_rmsd)
+        structResult &&
+        structResult.status === 'evaluated' &&
+        structResult.aligned_rmsd !== null &&
+        Number.isFinite(structResult.aligned_rmsd)
           ? structResult.aligned_rmsd
           : null;
       const tmLike =
-        structResult && structResult.status === 'evaluated' && structResult.tm_score !== null && Number.isFinite(structResult.tm_score)
+        structResult &&
+        structResult.status === 'evaluated' &&
+        structResult.tm_score !== null &&
+        Number.isFinite(structResult.tm_score)
           ? structResult.tm_score
           : null;
       const alnLen =
-        structResult && structResult.status === 'evaluated' && structResult.alignment_length !== null
+        structResult &&
+        structResult.status === 'evaluated' &&
+        structResult.alignment_length !== null
           ? structResult.alignment_length
           : null;
       const seqId =
-        structResult && structResult.status === 'evaluated' && structResult.sequence_identity !== null && Number.isFinite(structResult.sequence_identity)
+        structResult &&
+        structResult.status === 'evaluated' &&
+        structResult.sequence_identity !== null &&
+        Number.isFinite(structResult.sequence_identity)
           ? structResult.sequence_identity
           : null;
 
-      // Mean pLDDT: prefer structuralResult, fallback to candidate structural metrics
       let meanPlddt: number | null = null;
-      if (structResult?.mean_plddt !== null && structResult?.mean_plddt !== undefined && Number.isFinite(structResult.mean_plddt)) {
+      if (
+        structResult?.mean_plddt !== null &&
+        structResult?.mean_plddt !== undefined &&
+        Number.isFinite(structResult.mean_plddt)
+      ) {
         meanPlddt = structResult.mean_plddt;
-      } else if (cand.structural_metrics?.mean_plddt !== null && cand.structural_metrics?.mean_plddt !== undefined && Number.isFinite(cand.structural_metrics.mean_plddt)) {
+      } else if (
+        cand.structural_metrics?.mean_plddt !== null &&
+        cand.structural_metrics?.mean_plddt !== undefined &&
+        Number.isFinite(cand.structural_metrics.mean_plddt)
+      ) {
         meanPlddt = cand.structural_metrics.mean_plddt;
       }
 
-      // Pareto ranking resolution
       const rankedInfo = rankedCandidateMap.get(cand.candidate_id);
       const ineligReason = ineligibleCandidateMap.get(cand.candidate_id);
       let rankingStatus: 'ranked' | 'ineligible' | 'unranked' = 'unranked';
@@ -534,10 +582,8 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     });
   }, [candidates, propertyBatch, predictionStatus, structuralMap, rankingData]);
 
-  // Filtering
   const filteredRows = useMemo(() => {
     return joinedRows.filter((row) => {
-      // 1. Text Search: candidateId or sequence
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const matchesId = row.candidateId.toLowerCase().includes(q);
@@ -545,33 +591,30 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
         if (!matchesId && !matchesSeq) return false;
       }
 
-      // 2. Generator Filter
       if (generatorFilter !== 'all') {
         if (generatorFilter === 'multi_model') {
           if (row.sourceModels.length <= 1) return false;
         } else {
-          const match = row.sourceModels.some((m) => m.toLowerCase().includes(generatorFilter.toLowerCase()));
+          const match = row.sourceModels.some((m) =>
+            m.toLowerCase().includes(generatorFilter.toLowerCase())
+          );
           if (!match) return false;
         }
       }
 
-      // 3. Validation Filter
-      if (validationFilter !== 'all') {
-        if (row.validationStatus !== validationFilter) return false;
+      if (validationFilter !== 'all' && row.validationStatus !== validationFilter) {
+        return false;
       }
 
-      // 4. Structural Status Filter
-      if (structuralFilter !== 'all') {
-        if (row.structuralStatus !== structuralFilter) return false;
+      if (structuralFilter !== 'all' && row.structuralStatus !== structuralFilter) {
+        return false;
       }
 
-      // 5. Novelty Filter
       if (noveltyFilter !== 'all') {
         if (noveltyFilter === 'novel' && row.identicalToTarget) return false;
         if (noveltyFilter === 'identical' && !row.identicalToTarget) return false;
       }
 
-      // 6. Pareto Status Filter
       if (paretoFilter === 'front_1') {
         if (!row.isNonDominated || row.paretoFront !== 1) return false;
       } else if (paretoFilter === 'ranked') {
@@ -582,9 +625,16 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
 
       return true;
     });
-  }, [joinedRows, searchQuery, generatorFilter, validationFilter, structuralFilter, noveltyFilter, paretoFilter]);
+  }, [
+    joinedRows,
+    searchQuery,
+    generatorFilter,
+    validationFilter,
+    structuralFilter,
+    noveltyFilter,
+    paretoFilter,
+  ]);
 
-  // Sorting
   const sortedRows = useMemo(() => {
     if (sortField === 'original') {
       return filteredRows;
@@ -622,19 +672,16 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     return items;
   }, [filteredRows, sortField, sortDirection]);
 
-  // Dynamic Summary Counts strictly synced to unique filtered candidate IDs
   const dynamicSummary = useMemo(() => {
     return computeDynamicLeaderboardSummary(filteredRows);
   }, [filteredRows]);
 
-  // Active profile objective keys (to highlight which columns participate in Pareto optimization)
   const activeObjectiveKeys = useMemo(() => {
     if (!rankingData) return new Set<string>();
     const prof = getProfileById(rankingData.profile_id || selectedProfileId);
     return new Set((prof?.objectives ?? []).map((o) => o.name));
   }, [rankingData, selectedProfileId]);
 
-  // Filter backend ranking candidates for scatter projection cleanly without modifying front assignments
   const filteredScatterCandidates = useMemo(() => {
     if (!rankingData?.candidates) return [];
     const activeIds = new Set(filteredRows.map((r) => r.candidateId));
@@ -667,19 +714,16 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     });
   };
 
-  // Sorting Header Click Handler
   const handleSortClick = (field: SortField) => {
     if (sortField === field) {
       if (sortDirection === 'desc') {
         setSortDirection('asc');
       } else {
-        // Reset to original candidate order
         setSortField('original');
         setSortDirection('desc');
       }
     } else {
       setSortField(field);
-      // Default to ascending for RMSD and Pareto Rank (lower rank is better); descending for TM-score, solubility, Tm, pLDDT
       if (field === 'rmsd' || field === 'pareto_rank') {
         setSortDirection('asc');
       } else {
@@ -688,22 +732,11 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
     }
   };
 
-  // Row Expand Toggle
   const toggleExpandCandidate = (id: string) => {
     setExpandedCandidateId((prev) => (prev === id ? null : id));
   };
 
-  // Copy Sequence
-  const handleCopySequence = (row: JoinedCandidateLeaderboardRow, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    navigator.clipboard.writeText(row.candidate.sequence);
-    setCopiedCandidateId(row.candidateId);
-    setTimeout(() => setCopiedCandidateId(null), 2000);
-  };
-
-  // Download FASTA
-  const handleDownloadFasta = (row: JoinedCandidateLeaderboardRow, e?: React.MouseEvent) => {
-    e?.stopPropagation();
+  const handleDownloadFasta = (row: JoinedCandidateLeaderboardRow) => {
     const header = `>${row.candidateId} | length=${row.candidate.sequence_length} | models=${row.sourceModels.join(',')} | occurrences=${row.occurrenceCount}`;
     const fastaContent = `${header}\n${row.candidate.sequence}\n`;
     const blob = new Blob([fastaContent], { type: 'text/plain;charset=utf-8' });
@@ -716,214 +749,455 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
       link.click();
     } finally {
       document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      if (revokeTimerRef.current !== null) window.clearTimeout(revokeTimerRef.current);
+      revokeTimerRef.current = window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+        revokeTimerRef.current = null;
+      }, 1000);
     }
-    setCopiedFastaId(row.candidateId);
-    setTimeout(() => setCopiedFastaId(null), 2000);
+    setSavedFastaId(row.candidateId);
+    if (fastaTimerRef.current !== null) window.clearTimeout(fastaTimerRef.current);
+    fastaTimerRef.current = window.setTimeout(() => {
+      setSavedFastaId(null);
+      fastaTimerRef.current = null;
+    }, 2000);
   };
 
-  // Sort Icon Renderer
   const renderSortIndicator = (field: SortField) => {
     if (sortField !== field) {
-      return <ArrowUpDown className="h-3 w-3 text-slate-400 group-hover:text-slate-600 ml-1 inline-block" />;
+      return <ArrowUpDown className="ml-1 inline-block h-3 w-3 text-slate-500" aria-hidden="true" />;
     }
     return sortDirection === 'asc' ? (
-      <ArrowUp className="h-3 w-3 text-blue-600 ml-1 inline-block" />
+      <ArrowUp className="ml-1 inline-block h-3 w-3 text-cyan-400" aria-hidden="true" />
     ) : (
-      <ArrowDown className="h-3 w-3 text-blue-600 ml-1 inline-block" />
+      <ArrowDown className="ml-1 inline-block h-3 w-3 text-cyan-400" aria-hidden="true" />
     );
   };
 
-  // Generator Badge Helper
-  const renderGeneratorBadges = (models: string[]) => {
-    return (
-      <div className="flex flex-wrap gap-1">
-        {models.map((m) => {
-          const ml = m.toLowerCase();
-          if (ml.includes('proteinsolver')) {
-            return (
-              <Badge key={m} variant="outline" className="border-purple-200 text-purple-700 bg-purple-50 text-[10px] font-mono px-1 py-0">
-                PS
-              </Badge>
-            );
-          }
-          if (ml.includes('proteinmpnn')) {
-            return (
-              <Badge key={m} variant="outline" className="border-blue-200 text-blue-700 bg-blue-50 text-[10px] font-mono px-1 py-0">
-                MPNN
-              </Badge>
-            );
-          }
-          if (ml.includes('esmif1')) {
-            return (
-              <Badge key={m} variant="outline" className="border-emerald-200 text-emerald-700 bg-emerald-50 text-[10px] font-mono px-1 py-0">
-                ESMIF1
-              </Badge>
-            );
-          }
+  const renderGeneratorBadges = (models: string[]) => (
+    <div className="flex flex-wrap gap-1">
+      {models.map((m) => {
+        const ml = m.toLowerCase();
+        if (ml.includes('proteinsolver')) {
           return (
-            <Badge key={m} variant="outline" className="border-slate-200 text-slate-700 bg-slate-50 text-[10px] font-mono px-1 py-0">
-              {m}
-            </Badge>
+            <span
+              key={m}
+              className="rounded border border-purple-500/35 bg-purple-950/40 px-1.5 py-0.5 font-mono text-[10px] text-purple-200"
+            >
+              PS
+            </span>
           );
-        })}
-      </div>
-    );
-  };
+        }
+        if (ml.includes('proteinmpnn')) {
+          return (
+            <span
+              key={m}
+              className="rounded border border-cyan-500/35 bg-cyan-950/40 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200"
+            >
+              MPNN
+            </span>
+          );
+        }
+        if (ml.includes('esmif1')) {
+          return (
+            <span
+              key={m}
+              className="rounded border border-teal-500/35 bg-teal-950/40 px-1.5 py-0.5 font-mono text-[10px] text-teal-200"
+            >
+              ESMIF1
+            </span>
+          );
+        }
+        return (
+          <span
+            key={m}
+            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+          >
+            {m}
+          </span>
+        );
+      })}
+    </div>
+  );
 
-  // Structural Status Badge Helper
   const renderStructuralStatusBadge = (status: string) => {
     switch (status) {
       case 'evaluated':
         return (
-          <Badge variant="outline" className="border-emerald-200 text-emerald-700 bg-emerald-50 text-[10px] font-medium">
+          <span className="rounded-full border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
             Evaluated
-          </Badge>
+          </span>
         );
       case 'skipped':
         return (
-          <Badge variant="outline" className="border-amber-200 text-amber-700 bg-amber-50 text-[10px] font-medium">
+          <span className="rounded-full border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
             Skipped
-          </Badge>
+          </span>
         );
       case 'failed':
         return (
-          <Badge variant="outline" className="border-rose-200 text-rose-700 bg-rose-50 text-[10px] font-medium">
+          <span className="rounded-full border border-rose-500/40 bg-rose-950/40 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
             Failed
-          </Badge>
+          </span>
         );
       default:
         return (
-          <Badge variant="outline" className="border-slate-200 text-slate-500 bg-slate-50 text-[10px] font-medium">
+          <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
             Not Available
-          </Badge>
+          </span>
         );
     }
   };
 
-  return (
-    <Card className="border-slate-200 bg-white shadow-xs">
-      <CardHeader className="pb-3 border-b border-slate-100">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Badge variant="outline" className="border-purple-300 text-purple-700 bg-purple-50/60 font-mono text-[10px]">
-              Workflow 3
-            </Badge>
-            <CardTitle className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-purple-600" />
-              Candidate Comparison Leaderboard
-            </CardTitle>
+  const renderExpandedDetail = (row: JoinedCandidateLeaderboardRow) => {
+    const seqCopyState = getStatus(`lb-seq:${row.candidateId}`);
+    return (
+      <div className="space-y-4 rounded-xl border border-slate-800 bg-[#070e1d] p-4">
+        <div className="flex flex-col gap-3 border-b border-slate-800 pb-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="font-mono text-xs font-bold text-white">{row.candidateId}</h4>
+              {renderStructuralStatusBadge(row.structuralStatus)}
+              {row.identicalToTarget ? (
+                <span className="rounded-full border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-[10px] text-amber-200">
+                  Identical to Target
+                </span>
+              ) : (
+                <span className="rounded-full border border-cyan-500/40 bg-cyan-950/40 px-2 py-0.5 text-[10px] text-cyan-200">
+                  Novel Variant
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Length: {row.candidate.sequence_length} AA · Mode:{' '}
+              {row.candidate.generation_types?.join(', ') || 'ordinary'} · Occurrence:{' '}
+              {row.occurrenceCount}x
+            </p>
           </div>
-          <div className="flex items-center gap-2">
-            <Badge variant="secondary" className="font-mono text-[10px]">
-              {sortedRows.length} of {candidates.length} Candidates
-            </Badge>
-            {(isFetchingProperties || isFetchingPredictionStatus || isFetchingHydration) && (
-              <Badge variant="outline" className="border-blue-200 text-blue-700 bg-blue-50/50 text-[10px] flex items-center gap-1 font-mono">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                Syncing
-              </Badge>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => copyText(`lb-seq:${row.candidateId}`, row.candidate.sequence)}
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              {seqCopyState === 'copied' ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span className="text-emerald-300">Copied Sequence</span>
+                </>
+              ) : seqCopyState === 'error' ? (
+                <span className="text-rose-300">Clipboard blocked</span>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Copy Sequence</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadFasta(row)}
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              {savedFastaId === row.candidateId ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span className="text-emerald-300">Saved FASTA</span>
+                </>
+              ) : (
+                <>
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Download FASTA</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Authoritative Pareto Status */}
+        <div className="space-y-1.5 rounded-lg border border-cyan-500/25 bg-[#040914] p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-white">
+              <Award className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+              <span>
+                Pareto Ranking Service Status ({getProfileById(selectedProfileId)?.name})
+              </span>
+            </span>
+            <div className="flex items-center gap-2">
+              {row.rankingStatus === 'ranked' &&
+                (row.isNonDominated || row.paretoFront === 1) && (
+                  <button
+                    type="button"
+                    onClick={() => openWhyOptimalForRow(row)}
+                    className="inline-flex min-h-[28px] items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/45 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-950/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Why Optimal?</span>
+                  </button>
+                )}
+              {row.rankingStatus === 'ranked' ? (
+                <span
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                    row.isNonDominated || row.paretoFront === 1
+                      ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
+                      : 'border-cyan-500/40 bg-cyan-950/50 text-cyan-200'
+                  }`}
+                >
+                  {row.isNonDominated || row.paretoFront === 1
+                    ? 'Pareto Optimal (Front 1)'
+                    : `Front ${row.paretoFront}`}
+                </span>
+              ) : row.rankingStatus === 'ineligible' ? (
+                <span className="rounded-full border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 font-mono text-[10px] text-amber-200">
+                  Ineligible
+                </span>
+              ) : (
+                <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                  Unranked
+                </span>
+              )}
+            </div>
+          </div>
+
+          {row.rankingStatus === 'ranked' ? (
+            <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px] text-slate-300 sm:grid-cols-4">
+              <div>
+                Rank: <strong className="text-white">{row.paretoRank}</strong>
+              </div>
+              <div>
+                Front: <strong className="text-white">{row.paretoFront}</strong>
+              </div>
+              <div>
+                Non-Dominated:{' '}
+                <strong className="text-white">
+                  {row.isNonDominated || row.paretoFront === 1 ? 'True' : 'False'}
+                </strong>
+              </div>
+              <div>
+                Crowding Dist:{' '}
+                <strong className="text-white">
+                  {row.crowdingDistance !== null && row.crowdingDistance !== undefined
+                    ? Number(row.crowdingDistance).toFixed(4)
+                    : '—'}
+                </strong>
+              </div>
+            </div>
+          ) : row.rankingStatus === 'ineligible' ? (
+            <p className="pt-1 text-[11px] text-amber-200">
+              <strong>Ineligible Reason (Ranking Service):</strong>{' '}
+              {row.ineligibleReason ||
+                'Excluded by ranking service eligibility rules (missing metrics, low alignment coverage, or unverified provenance).'}
+            </p>
+          ) : (
+            <p className="pt-1 text-[11px] text-slate-400">
+              No persisted Pareto ranking snapshot found for{' '}
+              <strong className="text-slate-200">{getProfileById(selectedProfileId)?.name}</strong>.
+              Structural evaluation completion does not automatically grant ranking eligibility—run
+              Pareto Ranking to compute eligibility and fronts.
+            </p>
+          )}
+        </div>
+
+        {/* Sequence */}
+        <div>
+          <div className="mb-1 flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-slate-300">Canonical Amino Acid Sequence</span>
+            <span className="font-mono text-slate-400">20 canonical alphabet</span>
+          </div>
+          <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap break-all rounded-lg border border-slate-800 bg-[#040914] p-2.5 font-mono text-[11px] leading-relaxed text-cyan-100 select-all">
+            {row.candidate.sequence}
+          </pre>
+        </div>
+
+        {/* Two-column metrics */}
+        <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-2">
+          <div className="space-y-3">
+            <div className="rounded-lg border border-slate-800 bg-[#040914] p-3">
+              <div className="mb-2 flex items-center gap-1.5 font-semibold text-white">
+                <Droplets className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                <span>Predicted Biophysical Properties</span>
+              </div>
+              <dl className="space-y-1.5 text-[11px]">
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">NetSolP Solubility [0–1]</dt>
+                  <dd className="font-mono font-semibold text-cyan-200">
+                    {row.solubilityScore !== null ? row.solubilityScore.toFixed(4) : '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">Solubility Status</dt>
+                  <dd className="capitalize text-slate-200">{row.solubilityStatus}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">TmProt Predicted Tm</dt>
+                  <dd className="font-mono font-semibold text-amber-200">
+                    {row.tmScore !== null ? `${row.tmScore.toFixed(1)} °C` : '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">Thermostability Status</dt>
+                  <dd className="capitalize text-slate-200">{row.tmStatus}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-[#040914] p-3">
+              <div className="mb-1 flex items-center gap-1.5 font-semibold text-white">
+                <Dna className="h-3.5 w-3.5 text-teal-400" aria-hidden="true" />
+                <span>Native Model Sampling Scores</span>
+              </div>
+              <p className="mb-2 text-[10px] text-slate-400">
+                Raw generator log-likelihood / loss values (architectures are not directly
+                cross-comparable).
+              </p>
+              <dl className="space-y-1 text-[11px]">
+                {Object.entries(row.candidate.model_scores || {}).map(([modelKey, val]) => (
+                  <div key={modelKey} className="flex justify-between font-mono">
+                    <dt className="capitalize text-slate-300">{modelKey}</dt>
+                    <dd className="font-semibold text-white">
+                      {val !== null && val !== undefined ? val.toFixed(4) : '—'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="rounded-lg border border-slate-800 bg-[#040914] p-3">
+              <div className="mb-2 flex items-center gap-1.5 font-semibold text-white">
+                <Compass className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                <span>Rigid-Body Superposition &amp; Confidence</span>
+              </div>
+              <dl className="space-y-1.5 text-[11px]">
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">Fixed-Alignment TM-like Score</dt>
+                  <dd className="font-mono font-bold text-cyan-200">
+                    {row.fixedAlignmentTmScore !== null
+                      ? `${row.fixedAlignmentTmScore.toFixed(4)} / 1.0`
+                      : '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">Cα RMSD</dt>
+                  <dd className="font-mono font-semibold text-white">
+                    {row.alignedRmsd !== null ? `${row.alignedRmsd.toFixed(4)} Å` : '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">Alignment Length</dt>
+                  <dd className="font-mono text-slate-200">
+                    {row.alignmentLength !== null ? `${row.alignmentLength} residue pairs` : '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">Target-Normalized Seq Identity</dt>
+                  <dd className="font-mono text-slate-200">
+                    {row.sequenceIdentity !== null
+                      ? `${(row.sequenceIdentity * 100).toFixed(2)}%`
+                      : '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-400">Mean pLDDT [0–100] (Computational)</dt>
+                  <dd className="font-mono text-white">
+                    {row.meanPlddt !== null ? `${row.meanPlddt.toFixed(1)} / 100` : '—'}
+                  </dd>
+                </div>
+              </dl>
+
+              {row.evaluatedAt && (
+                <div className="mt-2 flex justify-between border-t border-slate-800 pt-1.5 text-[10px] text-slate-400">
+                  <span>Evaluated At:</span>
+                  <span className="font-mono">{new Date(row.evaluatedAt).toLocaleString()}</span>
+                </div>
+              )}
+
+              {row.structuralSkipReason && (
+                <div className="mt-2 rounded border border-amber-500/35 bg-amber-950/25 p-2 text-[10px] text-amber-200">
+                  <strong>Skip Reason:</strong> {row.structuralSkipReason}
+                </div>
+              )}
+              {row.structuralErrorMessage && (
+                <div className="mt-2 rounded border border-rose-500/35 bg-rose-950/30 p-2 text-[10px] text-rose-200">
+                  <strong>Error:</strong> {row.structuralErrorMessage}
+                </div>
+              )}
+              {row.structuralWarnings && row.structuralWarnings.length > 0 && (
+                <div className="mt-2 space-y-0.5 rounded border border-slate-700 bg-[#070e1d] p-2 text-[10px] text-slate-300">
+                  <strong className="text-amber-200">Warnings:</strong>
+                  {row.structuralWarnings.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {row.candidate.generation_provenance && row.candidate.generation_provenance.length > 0 && (
+              <div className="rounded-lg border border-slate-800 bg-[#040914] p-3 text-[10px]">
+                <div className="mb-1 font-semibold text-slate-200">Sampling Provenance</div>
+                <div className="space-y-1 font-mono text-slate-400">
+                  {row.candidate.generation_provenance.map((prov, idx) => (
+                    <div key={idx} className="flex justify-between gap-2">
+                      <span>
+                        {prov.model_name} (T={String(prov.generation_parameters?.temperature ?? 'default')},
+                        seed={String(prov.generation_parameters?.seed ?? 'none')})
+                      </span>
+                      <span className="text-slate-200">
+                        raw={prov.raw_score !== null ? prov.raw_score.toFixed(4) : '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>
-        <CardDescription className="text-xs text-slate-500 mt-1">
-          Multi-metric comparison and ranking across sequence recovery, biophysical properties, and predicted fold topology.
-        </CardDescription>
+      </div>
+    );
+  };
 
-        {/* Global Scientific Disclaimer */}
-        <div className="mt-2.5 p-2.5 rounded-md bg-amber-50/60 border border-amber-200/80 text-[11px] text-amber-900 flex items-start gap-2">
-          <Info className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
-          <p className="leading-relaxed">
-            <strong>Computational Disclaimer:</strong> All displayed property predictions and structural comparisons are computational results.
-            They are not experimental validation, biological activity measurements, or proof of protein stability.
-          </p>
-        </div>
-
-        {/* Data Service Status Ribbon */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-[11px] text-slate-500 font-medium">Data Services:</span>
-            {/* Properties Status */}
-            <div className="flex items-center gap-1">
-              <span className="text-[11px] text-slate-600">Properties:</span>
-              {isFetchingProperties ? (
-                <span className="text-[10px] text-blue-600 flex items-center gap-0.5">
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Fetching
-                </span>
-              ) : propertyBatch ? (
-                <Badge variant="outline" className="border-emerald-200 text-emerald-700 bg-emerald-50/60 text-[10px] py-0 px-1.5 font-mono">
-                  {propertyBatch.completed_candidates + propertyBatch.partially_completed_candidates}/{propertyBatch.total_candidates} Loaded
-                </Badge>
-              ) : propertyError ? (
-                <Badge variant="outline" className="border-rose-200 text-rose-700 bg-rose-50/60 text-[10px] py-0 px-1.5 font-mono">
-                  Unavailable
-                </Badge>
-              ) : (
-                <span className="text-[11px] text-slate-400 font-mono">—</span>
-              )}
+  return (
+    <section
+      aria-labelledby="candidate-leaderboard-heading"
+      className="rounded-xl border border-slate-800 bg-[#0b1426] shadow-lg overflow-hidden"
+    >
+      {/* Header */}
+      <div className="border-b border-slate-800/90 bg-[#070e1d] px-5 py-4 sm:px-6 space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+              <h2 id="candidate-leaderboard-heading" className="text-base font-semibold text-white">
+                Candidate Multi-Metric Comparison &amp; Ranking Snapshot
+              </h2>
+              <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[10px] text-cyan-200">
+                {sortedRows.length} of {candidates.length} Candidates
+              </span>
             </div>
-
-            {/* ESMFold Colab Status */}
-            <div className="flex items-center gap-1">
-              <span className="text-[11px] text-slate-600">ESMFold Status:</span>
-              {isFetchingPredictionStatus ? (
-                <span className="text-[10px] text-blue-600 flex items-center gap-0.5">
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Fetching
-                </span>
-              ) : predictionStatus ? (
-                <Badge variant="outline" className="border-blue-200 text-blue-700 bg-blue-50/60 text-[10px] py-0 px-1.5 font-mono">
-                  {predictionStatus.structures_predicted}/{predictionStatus.total_candidates} Predicted
-                </Badge>
-              ) : predictionStatusError ? (
-                <Badge variant="outline" className="border-rose-200 text-rose-700 bg-rose-50/60 text-[10px] py-0 px-1.5 font-mono">
-                  Unavailable
-                </Badge>
-              ) : (
-                <span className="text-[11px] text-slate-400 font-mono">—</span>
-              )}
-            </div>
-
-            {/* Structural Evaluations Status */}
-            <div className="flex items-center gap-1">
-              <span className="text-[11px] text-slate-600">Superposition:</span>
-              {structuralEvaluationResult ? (
-                <Badge variant="outline" className="border-purple-200 text-purple-700 bg-purple-50/60 text-[10px] py-0 px-1.5 font-mono">
-                  {structuralEvaluationResult.evaluated_candidates}/{structuralEvaluationResult.total_candidates} Evaluated
-                </Badge>
-              ) : isFetchingHydration ? (
-                <span className="text-[10px] text-blue-600 flex items-center gap-0.5">
-                  <Loader2 className="h-2.5 w-2.5 animate-spin" /> Hydrating
-                </span>
-              ) : hydratedStructuralResult && hydratedStructuralResult.items.size > 0 ? (
-                <div className="flex items-center gap-1">
-                  <Badge variant="outline" className="border-purple-200 text-purple-700 bg-purple-50/60 text-[10px] py-0 px-1.5 font-mono">
-                    {hydratedStructuralResult.items.size} Hydrated
-                  </Badge>
-                  {hydratedStructuralResult.retrievalFailureCount > 0 && (
-                    <Badge variant="outline" className="border-amber-300 text-amber-800 bg-amber-50 text-[10px] py-0 px-1 font-mono">
-                      {hydratedStructuralResult.retrievalFailureCount} Failed
-                    </Badge>
-                  )}
-                </div>
-              ) : (
-                <div className="flex items-center gap-1">
-                  <Badge variant="outline" className="border-slate-200 text-slate-500 bg-slate-50/60 text-[10px] py-0 px-1.5 font-mono">
-                    Not Run
-                  </Badge>
-                  {hydratedStructuralResult && hydratedStructuralResult.retrievalFailureCount > 0 && (
-                    <Badge variant="outline" className="border-amber-300 text-amber-800 bg-amber-50 text-[10px] py-0 px-1 font-mono">
-                      {hydratedStructuralResult.retrievalFailureCount} Failed
-                    </Badge>
-                  )}
-                </div>
-              )}
-            </div>
+            <p className="mt-1 text-xs text-slate-300">
+              Combined view across sequence recovery, NetSolP/TmProt properties, ESMFold mean pLDDT
+              [0–100], rigid-body Kabsch metrics, and persisted Pareto ranking snapshots.
+            </p>
           </div>
 
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
+            {(isFetchingProperties || isFetchingPredictionStatus || isFetchingHydration) && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1 rounded-full border border-cyan-500/35 bg-cyan-950/40 px-2.5 py-0.5 font-mono text-[10px] text-cyan-200"
+              >
+                <Loader2
+                  className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+                Syncing
+              </span>
+            )}
+            <button
+              type="button"
               onClick={() => {
                 refetchProperties();
                 refetchPredictionStatus();
@@ -932,249 +1206,366 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
                 }
               }}
               disabled={isFetchingProperties || isFetchingPredictionStatus || isFetchingHydration}
-              className="h-7 text-[11px] gap-1 px-2 border-slate-200 text-slate-700 hover:bg-slate-50"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-medium text-slate-200 hover:border-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3 w-3 ${isFetchingProperties || isFetchingPredictionStatus || isFetchingHydration ? 'animate-spin' : ''}`} />
-              Refresh Data
-            </Button>
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-cyan-400 ${
+                  isFetchingProperties || isFetchingPredictionStatus || isFetchingHydration
+                    ? 'animate-spin motion-reduce:animate-none'
+                    : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>Refresh Data</span>
+            </button>
           </div>
         </div>
 
-        {/* Profile Switcher & Ranking Run Summary Banner */}
-        <div className="mt-3 p-3 rounded-lg border border-indigo-100 bg-indigo-50/40 space-y-2.5">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        {/* Computational Disclaimer */}
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 text-[11px] text-amber-100">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+          <p className="leading-relaxed">
+            <strong className="text-amber-200">Computational Metrics Disclaimer:</strong> All
+            biophysical properties, pLDDT [0–100] confidence scores, RMSD, and fixed-alignment TM-like
+            scores are in silico estimates—not experimental validation. Structural evaluation
+            completion does not guarantee Pareto ranking eligibility (enforced separately by the
+            backend ranking service).
+          </p>
+        </div>
+
+        {/* Service Telemetry Strip */}
+        <div className="flex flex-wrap items-center gap-4 border-t border-slate-800 pt-3 text-xs">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-slate-400">Properties:</span>
+            {(() => {
+              const propSummaryText = propertyBatch
+                ? formatPropertyBatchCountSummary(
+                    propertyBatch.completed_candidates,
+                    propertyBatch.partially_completed_candidates,
+                    propertyBatch.total_candidates
+                  )
+                : null;
+              if (propSummaryText) {
+                return (
+                  <span className="rounded border border-emerald-500/35 bg-emerald-950/35 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                    {propSummaryText}
+                  </span>
+                );
+              }
+              if (propertyBatch || propertyError) {
+                return (
+                  <span className="rounded border border-rose-500/35 bg-rose-950/35 px-2 py-0.5 font-mono text-[10px] text-rose-300">
+                    Unavailable
+                  </span>
+                );
+              }
+              return <span className="font-mono text-[11px] text-slate-500">—</span>;
+            })()}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-slate-400">ESMFold Structures:</span>
+            {(() => {
+              const importedSummaryText = predictionStatus
+                ? formatImportedCountSummary(
+                    predictionStatus.structures_predicted,
+                    predictionStatus.total_candidates
+                  )
+                : null;
+              if (importedSummaryText) {
+                return (
+                  <span className="rounded border border-cyan-500/35 bg-cyan-950/35 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+                    {importedSummaryText}
+                  </span>
+                );
+              }
+              if (predictionStatus || predictionStatusError) {
+                return (
+                  <span className="rounded border border-rose-500/35 bg-rose-950/35 px-2 py-0.5 font-mono text-[10px] text-rose-300">
+                    Unavailable
+                  </span>
+                );
+              }
+              return <span className="font-mono text-[11px] text-slate-500">—</span>;
+            })()}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-slate-400">Superposition:</span>
+            {structuralEvaluationResult ? (
+              <span className="rounded border border-teal-500/35 bg-teal-950/35 px-2 py-0.5 font-mono text-[10px] text-teal-200">
+                {structuralEvaluationResult.evaluated_candidates}/
+                {structuralEvaluationResult.total_candidates} Evaluated
+              </span>
+            ) : hydratedStructuralResult && hydratedStructuralResult.items.size > 0 ? (
+              <span className="rounded border border-teal-500/35 bg-teal-950/35 px-2 py-0.5 font-mono text-[10px] text-teal-200">
+                {hydratedStructuralResult.items.size} Hydrated
+              </span>
+            ) : (
+              <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                Not Run
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Profile Switcher & Ranking Snapshot */}
+        <div className="space-y-3 rounded-xl border border-slate-800 bg-[#040914] p-3.5">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div>
-              <div className="text-xs font-semibold text-slate-900 flex items-center gap-2">
-                <Award className="h-4 w-4 text-indigo-600" />
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <Award className="h-4 w-4 text-cyan-400" aria-hidden="true" />
                 <span>Optimization Profile:</span>
-                <span className="font-semibold text-indigo-700">
-                  {getProfileById(selectedProfileId)?.name}
-                </span>
+                <span className="text-cyan-300">{getProfileById(selectedProfileId)?.name}</span>
               </div>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="mt-0.5 text-[11px] text-slate-400">
                 {getProfileById(selectedProfileId)?.description}
               </p>
             </div>
 
-            {/* Profile Selector Tabs */}
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <div
+              role="group"
+              aria-label="Select Pareto optimization profile"
+              className="flex flex-wrap items-center gap-1.5 shrink-0"
+            >
               {getAllProfiles().map((prof) => {
                 const isSelected = prof.profile_id === selectedProfileId;
                 return (
-                  <Button
+                  <button
                     key={prof.profile_id}
-                    size="sm"
-                    variant={isSelected ? 'default' : 'outline'}
-                    onClick={() => {
-                      setSelectedProfileId(prof.profile_id);
-                    }}
-                    className={`h-7 text-xs px-2.5 ${
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedProfileId(prof.profile_id)}
+                    className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                       isSelected
-                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white font-medium'
-                        : 'text-slate-700 border-slate-300 hover:bg-white bg-white'
+                        ? 'border border-cyan-500/50 bg-cyan-600/85 text-white'
+                        : 'border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white'
                     }`}
                   >
                     {prof.name.replace(' Dual-Objective', '').replace(' Four-Objective', '')}
-                  </Button>
+                  </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Ranking Snapshot Status */}
-          <div className="pt-2 border-t border-indigo-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-[11px] font-medium text-slate-700 flex items-center gap-1">
-                <Layers className="h-3.5 w-3.5 text-indigo-500" />
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-300">
+                <Layers className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
                 Pareto Snapshot:
               </span>
               {isFetchingRanking ? (
-                <span className="text-[11px] text-indigo-600 flex items-center gap-1 font-mono">
-                  <Loader2 className="h-3 w-3 animate-spin" /> Querying ranking...
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-cyan-300">
+                  <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+                  Querying ranking...
                 </span>
               ) : rankingData ? (
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                  <Badge variant="outline" className="border-indigo-300 text-indigo-800 bg-white shadow-2xs">
-                    Run ID: {rankingData.ranking_run_id || 'persisted'}
-                  </Badge>
-                  <Badge variant="outline" className="border-emerald-300 text-emerald-800 bg-emerald-50">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                  <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-cyan-200">
+                    Run: {rankingData.ranking_run_id || 'persisted'}
+                  </span>
+                  <span className="rounded border border-emerald-500/35 bg-emerald-950/35 px-2 py-0.5 text-emerald-300">
                     {rankingData.eligible_candidates_count} Eligible
-                  </Badge>
-                  <Badge variant="outline" className="border-indigo-200 text-indigo-700 bg-white">
+                  </span>
+                  <span className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200">
                     {rankingData.total_fronts} Front(s)
-                  </Badge>
+                  </span>
                   {rankingData.ineligible_candidates_count > 0 && (
-                    <Badge variant="outline" className="border-slate-300 text-slate-700 bg-white">
+                    <span className="rounded border border-amber-500/35 bg-amber-950/35 px-2 py-0.5 text-amber-200">
                       {rankingData.ineligible_candidates_count} Ineligible
-                    </Badge>
+                    </span>
                   )}
-                  {rankingData.is_stale ? (
-                    <Badge variant="outline" className="border-amber-300 text-amber-800 bg-amber-50">
-                      Stale
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="border-emerald-300 text-emerald-800 bg-emerald-50">
-                      Fresh
-                    </Badge>
-                  )}
+                  <span
+                    className={`rounded border px-2 py-0.5 ${
+                      rankingData.is_stale
+                        ? 'border-amber-500/35 bg-amber-950/35 text-amber-200'
+                        : 'border-emerald-500/35 bg-emerald-950/35 text-emerald-300'
+                    }`}
+                  >
+                    {rankingData.is_stale ? 'Stale' : 'Fresh'}
+                  </span>
                 </div>
               ) : (
-                <span className="text-[11px] text-slate-500 italic">
-                  No persisted ranking found for this profile.
+                <span className="text-[11px] italic text-slate-400">
+                  No persisted ranking snapshot found for this profile.
                 </span>
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => refetchRanking()}
-                disabled={isFetchingRanking}
-                className="h-6 text-[11px] px-2 text-indigo-700 hover:text-indigo-900 hover:bg-indigo-100/60 gap-1"
-                title="Refresh Pareto ranking from backend"
-              >
-                <RefreshCw className={`h-3 w-3 ${isFetchingRanking ? 'animate-spin' : ''}`} />
-                Refresh Ranking
-              </Button>
-            </div>
+            <button
+              type="button"
+              onClick={() => refetchRanking()}
+              disabled={isFetchingRanking}
+              className="inline-flex min-h-[28px] items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200 hover:border-cyan-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${
+                  isFetchingRanking ? 'animate-spin motion-reduce:animate-none' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>Refresh Ranking</span>
+            </button>
           </div>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent className="pt-4 space-y-4">
-        {/* Optimal Candidates Dynamic Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="min-w-0 p-3 rounded-lg border border-slate-200 bg-white shadow-2xs">
-            <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+      <div className="p-5 sm:p-6 space-y-5">
+        {/* Summary KPI Grid */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-800 bg-[#070e1d] p-3.5">
+            <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Candidates Evaluated
-            </div>
-            <div className="text-xl font-bold text-slate-900 mt-0.5 font-mono">
+            </span>
+            <div className="mt-1 font-mono text-xl font-bold text-white">
               {dynamicSummary.totalUniqueCandidates}
             </div>
-            <div className="text-[10px] text-slate-500 mt-0.5">
-              Unique in view ({dynamicSummary.rankedEligibleCount} ranked • {candidates.length} total cohort)
-            </div>
+            <p className="mt-0.5 text-[10px] text-slate-400">
+              {dynamicSummary.rankedEligibleCount} ranked · {candidates.length} total cohort
+            </p>
           </div>
 
-          <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/40 shadow-2xs">
-            <div className="text-[11px] font-medium text-emerald-800 uppercase tracking-wider flex items-center gap-1">
-              <Award className="h-3.5 w-3.5 text-emerald-600" />
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
+            <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+              <Award className="h-3.5 w-3.5" aria-hidden="true" />
               Front 1 (Optimal)
-            </div>
-            <div className="text-xl font-bold text-emerald-700 mt-0.5 font-mono">
+            </span>
+            <div className="mt-1 font-mono text-xl font-bold text-emerald-200">
               {dynamicSummary.front1Count}
             </div>
-            <div className="text-[10px] text-emerald-700/80 mt-0.5">
+            <p className="mt-0.5 text-[10px] text-emerald-200/80">
               Non-dominated under active profile
-            </div>
+            </p>
           </div>
 
-          <div className="p-3 rounded-lg border border-indigo-200 bg-indigo-50/40 shadow-2xs">
-            <div className="text-[11px] font-medium text-indigo-800 uppercase tracking-wider flex items-center gap-1">
-              <Layers className="h-3.5 w-3.5 text-indigo-600" />
+          <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-3.5">
+            <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
               Pareto Fronts
-            </div>
-            <div className="text-xl font-bold text-indigo-700 mt-0.5 font-mono">
+            </span>
+            <div className="mt-1 font-mono text-xl font-bold text-cyan-200">
               {dynamicSummary.distinctFrontsCount}
             </div>
-            <div className="text-[10px] text-indigo-700/80 mt-0.5">
-              {rankingData ? `Cohort total: ${rankingData.total_fronts} front(s)` : 'Awaiting ranking snapshot'}
-            </div>
+            <p className="mt-0.5 text-[10px] text-cyan-200/80">
+              {rankingData
+                ? `Cohort total: ${rankingData.total_fronts} front(s)`
+                : 'Awaiting ranking snapshot'}
+            </p>
           </div>
 
-          <div className="p-3 rounded-lg border border-slate-200 bg-white shadow-2xs">
-            <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider flex items-center gap-1">
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+          <div className="rounded-xl border border-slate-800 bg-[#070e1d] p-3.5">
+            <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <CheckCircle2 className="h-3.5 w-3.5 text-teal-400" aria-hidden="true" />
               Passing Validation
-            </div>
-            <div className="text-xl font-bold text-slate-900 mt-0.5 font-mono">
+            </span>
+            <div className="mt-1 font-mono text-xl font-bold text-white">
               {dynamicSummary.passingValidationCount}
             </div>
-            <div className="text-[10px] text-slate-500 mt-0.5">
-              Canonical 20-AA sequence checks
-            </div>
+            <p className="mt-0.5 text-[10px] text-slate-400">Canonical 20-AA sequence checks</p>
           </div>
         </div>
 
-        {/* Understanding Pareto Ranking & Optimization Direction Indicators */}
-        <ParetoExplanationCard
-          rankingData={rankingData}
-          selectedProfileId={selectedProfileId}
-          showMetricRoleBreakdown={true}
-        />
-
-        {/* Pareto Trade-Off Visualization */}
-        {rankingData && rankingData.candidates && rankingData.candidates.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                <BarChart3 className="h-3.5 w-3.5 text-indigo-600" />
-                Pareto Trade-Off Visualization
-              </span>
-              <Button
+        {/* Shared Ranking Sub-Components (Protected module left functionally & visually intact) */}
+        <div className="space-y-4 rounded-xl border border-slate-800 bg-[#070e1d] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-200">
+              Pareto Profile Objective Guide &amp; Trade-Off Projection (Shared Ranking Module)
+            </span>
+            {rankingData && rankingData.candidates && rankingData.candidates.length > 0 && (
+              <button
                 type="button"
-                variant="outline"
-                size="sm"
                 onClick={() => setShowScatterPlot((prev) => !prev)}
-                className="h-7 text-[11px] px-2.5"
+                className="min-h-[30px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-[11px] font-medium text-cyan-200 hover:border-cyan-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
                 {showScatterPlot ? 'Hide Scatter Plot' : 'Show Scatter Plot'}
-              </Button>
-            </div>
-            {showScatterPlot && (
-              <ParetoScatterPlot
-                candidates={filteredScatterCandidates}
-                profileId={rankingData.profile_id || selectedProfileId}
-              />
+              </button>
             )}
           </div>
-        )}
 
-        {/* Partial Structural History Retrieval Warning */}
-        {!structuralEvaluationResult && hydratedStructuralResult && hydratedStructuralResult.retrievalFailureCount > 0 && (
-          <Alert variant="warning" className="border-amber-200 bg-amber-50/70 text-amber-900">
-            <AlertTriangle className="h-4 w-4 text-amber-600" />
-            <AlertTitle className="text-xs font-semibold text-amber-900">
-              Structural Evaluation History Retrieval Incomplete
-            </AlertTitle>
-            <AlertDescription className="text-xs text-amber-800 space-y-1 mt-1">
-              <p>
-                Could not retrieve stored structural evaluation history for{' '}
-                <strong>
-                  {hydratedStructuralResult.retrievalFailureCount} candidate{hydratedStructuralResult.retrievalFailureCount > 1 ? 's' : ''}
-                </strong>{' '}
-                due to a server or network failure. These candidates are temporarily marked as unavailable. This is distinct from candidates that have not yet been evaluated.
-              </p>
-              {hydratedStructuralResult.retrievalErrorSummary && (
-                <p className="text-[11px] text-amber-700 font-mono">
-                  Reason: {hydratedStructuralResult.retrievalErrorSummary}
-                </p>
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
+          <ParetoExplanationCard
+            rankingData={rankingData}
+            selectedProfileId={selectedProfileId}
+            showMetricRoleBreakdown={true}
+            surface="dark"
+          />
 
-        {/* Search & Filters Bar */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-          {/* Text Search */}
-          <div className="relative">
-            <Search className="h-3.5 w-3.5 absolute left-2.5 top-2.5 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Search ID or sequence..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white"
+          {rankingData && rankingData.candidates && rankingData.candidates.length > 0 && showScatterPlot && (
+            <ParetoScatterPlot
+              candidates={filteredScatterCandidates}
+              profileId={rankingData.profile_id || selectedProfileId}
+              surface="dark"
             />
+          )}
+        </div>
+
+        {/* Hydration Partial Failure Alert */}
+        {!structuralEvaluationResult &&
+          hydratedStructuralResult &&
+          hydratedStructuralResult.retrievalFailureCount > 0 && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-950/25 p-3.5 text-xs text-amber-100"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                aria-hidden="true"
+              />
+              <div>
+                <p className="font-semibold text-amber-200">
+                  Structural Evaluation History Retrieval Incomplete
+                </p>
+                <p className="mt-1 text-amber-100/85">
+                  Could not retrieve stored history for{' '}
+                  <strong>{hydratedStructuralResult.retrievalFailureCount} candidate(s)</strong>{' '}
+                  due to a server/network issue (distinct from un-evaluated candidates).
+                </p>
+                {hydratedStructuralResult.retrievalErrorSummary && (
+                  <p className="mt-1 font-mono text-[11px] text-amber-200">
+                    Reason: {hydratedStructuralResult.retrievalErrorSummary}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+        {/* Labeled Search & Filter Controls */}
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800 bg-[#070e1d] p-4 sm:grid-cols-2 lg:grid-cols-6">
+          <div>
+            <label
+              htmlFor="lb-search-input"
+              className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+            >
+              Search ID or Sequence
+            </label>
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                id="lb-search-input"
+                type="text"
+                placeholder="ID or motif..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-[#040914] py-2 pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
+              />
+            </div>
           </div>
 
-          {/* Generator Filter */}
           <div>
+            <label
+              htmlFor="lb-generator-filter"
+              className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+            >
+              Generator Model
+            </label>
             <select
+              id="lb-generator-filter"
               value={generatorFilter}
               onChange={(e) => setGeneratorFilter(e.target.value)}
-              className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white text-slate-700"
+              className="w-full rounded-lg border border-slate-700 bg-[#040914] px-2.5 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
             >
               <option value="all">All Models</option>
               <option value="proteinsolver">ProteinSolver</option>
@@ -1184,12 +1575,20 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
             </select>
           </div>
 
-          {/* Pareto Status Filter */}
           <div>
+            <label
+              htmlFor="lb-pareto-filter"
+              className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+            >
+              Pareto Rank Filter
+            </label>
             <select
+              id="lb-pareto-filter"
               value={paretoFilter}
-              onChange={(e) => setParetoFilter(e.target.value as any)}
-              className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 bg-white text-slate-700 font-medium"
+              onChange={(e) =>
+                setParetoFilter(e.target.value as 'all' | 'front_1' | 'ranked' | 'ineligible')
+              }
+              className="w-full rounded-lg border border-slate-700 bg-[#040914] px-2.5 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
             >
               <option value="all">All Pareto Ranks</option>
               <option value="front_1">Pareto Optimal (Front 1)</option>
@@ -1198,12 +1597,18 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
             </select>
           </div>
 
-          {/* Structural Status Filter */}
           <div>
+            <label
+              htmlFor="lb-structural-filter"
+              className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+            >
+              Structural Evaluation
+            </label>
             <select
+              id="lb-structural-filter"
               value={structuralFilter}
               onChange={(e) => setStructuralFilter(e.target.value)}
-              className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white text-slate-700"
+              className="w-full rounded-lg border border-slate-700 bg-[#040914] px-2.5 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
             >
               <option value="all">All Structural States</option>
               <option value="evaluated">Evaluated Only</option>
@@ -1213,12 +1618,18 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
             </select>
           </div>
 
-          {/* Validation Filter */}
           <div>
+            <label
+              htmlFor="lb-validation-filter"
+              className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+            >
+              Sequence Validation
+            </label>
             <select
+              id="lb-validation-filter"
               value={validationFilter}
               onChange={(e) => setValidationFilter(e.target.value)}
-              className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white text-slate-700"
+              className="w-full rounded-lg border border-slate-700 bg-[#040914] px-2.5 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
             >
               <option value="all">All Validation States</option>
               <option value="valid">Valid Sequence</option>
@@ -1227,12 +1638,18 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
             </select>
           </div>
 
-          {/* Novelty Filter */}
           <div>
+            <label
+              htmlFor="lb-novelty-filter"
+              className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+            >
+              Target Novelty
+            </label>
             <select
+              id="lb-novelty-filter"
               value={noveltyFilter}
               onChange={(e) => setNoveltyFilter(e.target.value)}
-              className="w-full px-2.5 py-1.5 text-xs rounded-md border border-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500 bg-white text-slate-700"
+              className="w-full rounded-lg border border-slate-700 bg-[#040914] px-2.5 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-400/40"
             >
               <option value="all">All Variants</option>
               <option value="novel">Different from Target</option>
@@ -1241,629 +1658,378 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
           </div>
         </div>
 
-        {/* Active Sort Banner */}
-        <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500 px-1">
-          <div>
+        {/* Sort Order Banner */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
+          <span>
             {sortField === 'original' ? (
-              <span>Sort: <strong className="text-slate-700">Original Sampling Order</strong></span>
+              <>
+                Sort: <strong className="text-slate-200">Original Sampling Order</strong>
+              </>
             ) : (
-              <span>
-                Sorted by: <strong className="text-slate-700 capitalize">{sortField.replace(/_/g, ' ')}</strong> (
-                {sortDirection === 'asc' ? 'Ascending' : 'Descending'})
-              </span>
+              <>
+                Sorted by:{' '}
+                <strong className="capitalize text-cyan-200">{sortField.replace(/_/g, ' ')}</strong>{' '}
+                ({sortDirection === 'asc' ? 'Ascending' : 'Descending'})
+              </>
             )}
-          </div>
+          </span>
           {sortField !== 'original' && (
             <button
+              type="button"
               onClick={() => {
                 setSortField('original');
                 setSortDirection('desc');
               }}
-              className="text-blue-600 hover:text-blue-800 underline cursor-pointer"
+              className="font-medium text-cyan-300 underline hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
             >
               Reset to original order
             </button>
           )}
         </div>
 
-        {/* Leaderboard Table Container with Horizontal Scroll */}
-        <div className="border border-slate-200 rounded-lg overflow-x-auto bg-white shadow-xs">
-          <table className="w-full text-left text-xs border-collapse min-w-[1050px]">
-            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200 font-semibold select-none">
-              <tr>
-                <th className="py-2.5 px-3 w-8"></th>
-                <th
-                  onClick={() => handleSortClick('candidate_id')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors"
-                >
-                  <div className="flex items-center">
+        {/* Desktop Leaderboard Table */}
+        <div className="hidden overflow-x-auto rounded-xl border border-slate-800 bg-[#070e1d] md:block">
+          <table className="w-full min-w-[1120px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 bg-[#040914] text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <th scope="col" className="px-3 py-2.5">
+                  Inspect
+                </th>
+                <th scope="col" className="px-3 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('candidate_id')}
+                    className="inline-flex items-center hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>Candidate ID</span>
                     {renderSortIndicator('candidate_id')}
-                  </div>
+                  </button>
                 </th>
-                <th
-                  onClick={() => handleSortClick('pareto_rank')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-center"
-                  title="Pareto non-dominated rank and front assignment under selected profile"
-                >
-                  <div className="flex items-center justify-center">
+                <th scope="col" className="px-3 py-2.5 text-center">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('pareto_rank')}
+                    className="inline-flex items-center hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>Pareto Rank</span>
                     {renderSortIndicator('pareto_rank')}
-                  </div>
+                  </button>
                 </th>
-                <th className="py-2.5 px-3">Models</th>
-                <th className="py-2.5 px-2">Val</th>
-                <th className="py-2.5 px-2">Dup</th>
-                <th
-                  onClick={() => handleSortClick('occurrences')}
-                  className="py-2.5 px-2 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                >
-                  <div className="flex items-center justify-end">
+                <th scope="col" className="px-3 py-2.5">
+                  Models
+                </th>
+                <th scope="col" className="px-2 py-2.5">
+                  Val
+                </th>
+                <th scope="col" className="px-2 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('occurrences')}
+                    className="inline-flex items-center hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>Occ</span>
                     {renderSortIndicator('occurrences')}
-                  </div>
+                  </button>
                 </th>
-                <th
-                  onClick={() => handleSortClick('solubility')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="NetSolP predicted aqueous solubility propensity in E. coli [0.0 - 1.0]. Higher indicates greater predicted solubility."
-                >
-                  <div className="flex items-center justify-end gap-1">
+                <th scope="col" className="px-3 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('solubility')}
+                    className="inline-flex items-center gap-1 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>Solubility [0–1]</span>
                     {activeObjectiveKeys.has('solubility') && (
-                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                      <span className="text-[9px] text-emerald-400">(↑)</span>
                     )}
                     {renderSortIndicator('solubility')}
-                  </div>
+                  </button>
                 </th>
-                <th
-                  onClick={() => handleSortClick('predicted_tm')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="TmProt predicted protein melting temperature (°C). Higher indicates greater thermal stability."
-                >
-                  <div className="flex items-center justify-end gap-1">
+                <th scope="col" className="px-3 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('predicted_tm')}
+                    className="inline-flex items-center gap-1 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>Pred Tm (°C)</span>
                     {activeObjectiveKeys.has('melting_temperature') && (
-                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                      <span className="text-[9px] text-emerald-400">(↑)</span>
                     )}
                     {renderSortIndicator('predicted_tm')}
-                  </div>
+                  </button>
                 </th>
-                <th className="py-2.5 px-2 text-center" title="ESMFold Colab structure import status">
-                  <span>3D Pred</span>
+                <th scope="col" className="px-2 py-2.5 text-center">
+                  3D Pred
                 </th>
-                <th
-                  onClick={() => handleSortClick('mean_plddt')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="ESMFold computational local structure confidence (mean pLDDT) [0 - 100]. Higher indicates higher confidence."
-                >
-                  <div className="flex items-center justify-end gap-1">
-                    <span>pLDDT [0–100]</span>
+                <th scope="col" className="px-3 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('mean_plddt')}
+                    className="inline-flex items-center gap-1 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
+                    <span>Mean pLDDT [0–100]</span>
                     {activeObjectiveKeys.has('mean_plddt') && (
-                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                      <span className="text-[9px] text-emerald-400">(↑)</span>
                     )}
                     {renderSortIndicator('mean_plddt')}
-                  </div>
+                  </button>
                 </th>
-                <th
-                  onClick={() => handleSortClick('fixed_tm_score')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="Fixed-alignment TM-like score [0.0 - 1.0] after Kabsch superposition (distinct from TM-align). Higher indicates closer fold congruence."
-                >
-                  <div className="flex items-center justify-end gap-1">
+                <th scope="col" className="px-3 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('fixed_tm_score')}
+                    className="inline-flex items-center gap-1 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>TM-like [0–1]</span>
                     {activeObjectiveKeys.has('fixed_alignment_tm_score') && (
-                      <span className="text-[9px] font-mono text-emerald-700">(↑)</span>
+                      <span className="text-[9px] text-emerald-400">(↑)</span>
                     )}
                     {renderSortIndicator('fixed_tm_score')}
-                  </div>
+                  </button>
                 </th>
-                <th
-                  onClick={() => handleSortClick('rmsd')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="C-alpha RMSD in Ångströms after optimal Kabsch superposition. Auxiliary informational metric only (not used in Pareto ranking)."
-                >
-                  <div className="flex items-center justify-end gap-1">
-                    <span>RMSD (Å)</span>
-                    <span className="text-[9px] font-normal text-slate-400">(Aux)</span>
+                <th scope="col" className="px-3 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('rmsd')}
+                    className="inline-flex items-center gap-1 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
+                    <span>Cα RMSD (Å)</span>
                     {renderSortIndicator('rmsd')}
-                  </div>
+                  </button>
                 </th>
-                <th
-                  onClick={() => handleSortClick('alignment_length')}
-                  className="py-2.5 px-2 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="Mutually resolved C-alpha residue pairs evaluated"
-                >
-                  <div className="flex items-center justify-end">
+                <th scope="col" className="px-2 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('alignment_length')}
+                    className="inline-flex items-center hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>Pairs</span>
                     {renderSortIndicator('alignment_length')}
-                  </div>
+                  </button>
                 </th>
-                <th
-                  onClick={() => handleSortClick('sequence_identity')}
-                  className="py-2.5 px-3 cursor-pointer group hover:bg-slate-100 transition-colors text-right"
-                  title="Target-normalized sequence identity (% over target length)"
-                >
-                  <div className="flex items-center justify-end">
+                <th scope="col" className="px-3 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => handleSortClick('sequence_identity')}
+                    className="inline-flex items-center hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
                     <span>Seq Id (%)</span>
                     {renderSortIndicator('sequence_identity')}
-                  </div>
+                  </button>
                 </th>
-                <th className="py-2.5 px-3 text-center" title="Explanation for Front 1 Pareto-optimal candidates">
-                  <span>Explain</span>
+                <th scope="col" className="px-3 py-2.5 text-center">
+                  Explain
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-800/75 text-slate-200">
               {sortedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={16} className="py-8 px-4 text-center text-slate-500">
-                    <AlertCircle className="h-6 w-6 text-slate-400 mx-auto mb-2" />
-                    <p className="font-medium text-xs text-slate-700">No candidates match current filters.</p>
-                    <p className="text-[11px] text-slate-400 mt-1">Try adjusting the search query or resetting filters.</p>
+                  <td colSpan={15} className="px-4 py-8 text-center text-slate-400">
+                    <AlertCircle className="mx-auto mb-2 h-6 w-6 text-slate-500" aria-hidden="true" />
+                    <p className="text-xs font-medium text-white">
+                      No candidates match current filters.
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Try adjusting the search query or resetting filters.
+                    </p>
                   </td>
                 </tr>
               ) : (
                 sortedRows.map((row) => {
                   const isExpanded = expandedCandidateId === row.candidateId;
+                  const detailId = `lb-detail-${row.candidateId}`;
                   return (
                     <React.Fragment key={row.candidateId}>
                       <tr
-                        onClick={() => toggleExpandCandidate(row.candidateId)}
-                        className={`hover:bg-slate-50/80 transition-colors cursor-pointer ${
-                          isExpanded ? 'bg-purple-50/30' : ''
+                        className={`transition-colors ${
+                          isExpanded ? 'bg-cyan-950/25' : 'hover:bg-[#0e1a33]/85'
                         }`}
                       >
-                        {/* Expand Icon */}
-                        <td className="py-2 px-3 text-slate-400">
-                          {isExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5 text-purple-600" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                          )}
+                        <td className="px-3 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandCandidate(row.candidateId)}
+                            aria-expanded={isExpanded}
+                            aria-controls={detailId}
+                            aria-label={`${isExpanded ? 'Hide' : 'Inspect'} details for ${
+                              row.candidateId
+                            }`}
+                            className="inline-flex min-h-[30px] items-center gap-1 rounded border border-slate-700 bg-[#0b1426] px-2 py-1 text-[11px] font-medium text-cyan-200 hover:border-cyan-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>{isExpanded ? 'Hide' : 'Details'}</span>
+                          </button>
                         </td>
 
-                        {/* Candidate ID */}
-                        <td className="py-2 px-3 font-mono text-[11px] font-semibold text-slate-900 whitespace-nowrap">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] font-semibold text-cyan-200">
                           {row.candidateId}
                         </td>
 
-                        {/* Pareto Rank & Front */}
-                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                        <td className="whitespace-nowrap px-3 py-2.5 text-center">
                           {row.rankingStatus === 'ranked' ? (
                             row.isNonDominated || row.paretoFront === 1 ? (
-                              <Badge className="bg-emerald-600 hover:bg-emerald-700 text-white font-mono text-[10px] px-2 py-0.5 shadow-2xs font-semibold">
-                                Rank {row.paretoRank} • Front 1 (Optimal)
-                              </Badge>
+                              <span className="rounded-full border border-emerald-500/40 bg-emerald-950/50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                                Rank {row.paretoRank} · F1 (Optimal)
+                              </span>
                             ) : (
-                              <Badge variant="outline" className="border-indigo-300 text-indigo-700 bg-indigo-50 font-mono text-[10px] px-1.5 py-0.5 font-medium">
-                                Rank {row.paretoRank} • Front {row.paretoFront}
-                              </Badge>
+                              <span className="rounded-full border border-cyan-500/35 bg-cyan-950/40 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+                                Rank {row.paretoRank} · F{row.paretoFront}
+                              </span>
                             )
                           ) : row.rankingStatus === 'ineligible' ? (
-                            <Badge variant="outline" className="border-amber-300 text-amber-800 bg-amber-50 font-mono text-[10px] px-1.5 py-0.5" title={row.ineligibleReason || 'Ineligible'}>
+                            <span
+                              className="rounded-full border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 font-mono text-[10px] text-amber-200"
+                              title={row.ineligibleReason || 'Ineligible'}
+                            >
                               Ineligible
-                            </Badge>
+                            </span>
                           ) : (
-                            <span className="text-slate-400 font-mono text-[11px]">—</span>
+                            <span className="font-mono text-[11px] text-slate-500">—</span>
                           )}
                         </td>
 
-                        {/* Source Models */}
-                        <td className="py-2 px-3 whitespace-nowrap">
+                        <td className="whitespace-nowrap px-3 py-2.5">
                           {renderGeneratorBadges(row.sourceModels)}
                         </td>
 
-                        {/* Validation */}
-                        <td className="py-2 px-2 whitespace-nowrap">
+                        <td className="whitespace-nowrap px-2 py-2.5 text-[11px]">
                           {row.validationStatus === 'valid' ? (
-                            <span className="text-emerald-600 text-[11px] font-medium">Valid</span>
+                            <span className="font-medium text-emerald-300">Valid</span>
                           ) : row.validationStatus === 'invalid' ? (
-                            <span className="text-rose-600 text-[11px] font-medium">Invalid</span>
+                            <span className="font-medium text-rose-300">Invalid</span>
                           ) : (
-                            <span className="text-amber-600 text-[11px] font-medium">Pending</span>
+                            <span className="font-medium text-amber-300">Pending</span>
                           )}
                         </td>
 
-                        {/* Duplicate */}
-                        <td className="py-2 px-2 whitespace-nowrap text-[11px]">
-                          {row.duplicateStatus ? (
-                            <span className="text-purple-600 font-medium">Yes</span>
-                          ) : (
-                            <span className="text-slate-400">No</span>
-                          )}
-                        </td>
-
-                        {/* Occurrences */}
-                        <td className="py-2 px-2 font-mono text-right text-[11px] text-slate-700">
+                        <td className="px-2 py-2.5 text-right font-mono text-[11px] text-slate-300">
                           {row.occurrenceCount}
                         </td>
 
-                        {/* Solubility (NetSolP) */}
-                        <td className="py-2 px-3 font-mono text-right text-[11px]">
+                        <td className="px-3 py-2.5 text-right font-mono text-[11px]">
                           {row.solubilityScore !== null ? (
-                            <span className="text-slate-800 font-medium">{row.solubilityScore.toFixed(3)}</span>
+                            <span className="font-semibold text-cyan-200">
+                              {row.solubilityScore.toFixed(4)}
+                            </span>
                           ) : row.solubilityStatus === 'failed' ? (
-                            <span className="text-rose-600 text-[10px]">Failed</span>
+                            <span className="text-[10px] text-rose-300">Failed</span>
                           ) : row.solubilityStatus === 'skipped' ? (
-                            <span className="text-amber-600 text-[10px]">Skipped</span>
+                            <span className="text-[10px] text-amber-300">Skipped</span>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* Predicted Tm (TmProt) */}
-                        <td className="py-2 px-3 font-mono text-right text-[11px]">
+                        <td className="px-3 py-2.5 text-right font-mono text-[11px]">
                           {row.tmScore !== null ? (
-                            <span className="text-slate-800 font-medium">{row.tmScore.toFixed(1)} °C</span>
+                            <span className="font-semibold text-amber-200">
+                              {row.tmScore.toFixed(1)} °C
+                            </span>
                           ) : row.tmStatus === 'failed' ? (
-                            <span className="text-rose-600 text-[10px]">Failed</span>
+                            <span className="text-[10px] text-rose-300">Failed</span>
                           ) : row.tmStatus === 'skipped' ? (
-                            <span className="text-amber-600 text-[10px]">Skipped</span>
+                            <span className="text-[10px] text-amber-300">Skipped</span>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* Structure Status */}
-                        <td className="py-2 px-2 text-center whitespace-nowrap">
-                          {row.colabStructureStatus === 'completed' || row.colabStructureStatus === 'imported' ? (
-                            <Badge variant="outline" className="border-emerald-200 text-emerald-700 bg-emerald-50 text-[9px] px-1 py-0 font-medium">
+                        <td className="whitespace-nowrap px-2 py-2.5 text-center">
+                          {row.colabStructureStatus === 'completed' ||
+                          row.colabStructureStatus === 'imported' ? (
+                            <span className="rounded border border-emerald-500/35 bg-emerald-950/35 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                               Imported
-                            </Badge>
+                            </span>
                           ) : row.colabStructureStatus === 'pending' ? (
-                            <Badge variant="outline" className="border-blue-200 text-blue-700 bg-blue-50 text-[9px] px-1 py-0 font-medium">
+                            <span className="rounded border border-cyan-500/35 bg-cyan-950/35 px-1.5 py-0.5 text-[10px] font-medium text-cyan-200">
                               Pending
-                            </Badge>
+                            </span>
                           ) : row.colabStructureStatus === 'failed' ? (
-                            <Badge variant="outline" className="border-rose-200 text-rose-700 bg-rose-50 text-[9px] px-1 py-0 font-medium">
+                            <span className="rounded border border-rose-500/35 bg-rose-950/35 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
                               Failed
-                            </Badge>
+                            </span>
                           ) : (
-                            <span className="text-slate-300 text-[10px]">—</span>
+                            <span className="text-[10px] text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* Mean pLDDT */}
-                        <td className="py-2 px-3 font-mono text-right text-[11px]">
+                        <td className="px-3 py-2.5 text-right font-mono text-[11px]">
                           {row.meanPlddt !== null ? (
-                            <span className="text-slate-800 font-medium">{row.meanPlddt.toFixed(1)}</span>
+                            <span className="font-semibold text-white">
+                              {row.meanPlddt.toFixed(1)}
+                            </span>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* Fixed-Alignment TM-Score */}
-                        <td className="py-2 px-3 font-mono text-right text-[11px]">
+                        <td className="px-3 py-2.5 text-right font-mono text-[11px]">
                           {row.fixedAlignmentTmScore !== null ? (
-                            <span className="text-indigo-700 font-semibold">{row.fixedAlignmentTmScore.toFixed(3)}</span>
+                            <span className="font-semibold text-cyan-200">
+                              {row.fixedAlignmentTmScore.toFixed(4)}
+                            </span>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* C-alpha RMSD */}
-                        <td className="py-2 px-3 font-mono text-right text-[11px]">
+                        <td className="px-3 py-2.5 text-right font-mono text-[11px]">
                           {row.alignedRmsd !== null ? (
-                            <span className="text-slate-800 font-medium">{row.alignedRmsd.toFixed(2)} Å</span>
+                            <span className="font-medium text-white">
+                              {row.alignedRmsd.toFixed(4)} Å
+                            </span>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* Alignment Length */}
-                        <td className="py-2 px-2 font-mono text-right text-[11px]">
+                        <td className="px-2 py-2.5 text-right font-mono text-[11px] text-slate-200">
                           {row.alignmentLength !== null ? (
                             <span>{row.alignmentLength}</span>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* Target-Normalized Sequence Identity */}
-                        <td className="py-2 px-3 font-mono text-right text-[11px]">
+                        <td className="px-3 py-2.5 text-right font-mono text-[11px]">
                           {row.sequenceIdentity !== null ? (
-                            <span className="text-slate-800 font-medium">{(row.sequenceIdentity * 100).toFixed(1)}%</span>
+                            <span className="font-medium text-teal-200">
+                              {(row.sequenceIdentity * 100).toFixed(1)}%
+                            </span>
                           ) : (
-                            <span className="text-slate-300">—</span>
+                            <span className="text-slate-600">—</span>
                           )}
                         </td>
 
-                        {/* Why Optimal? Explanation Action */}
-                        <td className="py-2 px-3 text-center whitespace-nowrap">
-                          {row.rankingStatus === 'ranked' && (row.isNonDominated || row.paretoFront === 1) ? (
-                            <Button
+                        <td className="whitespace-nowrap px-3 py-2.5 text-center">
+                          {row.rankingStatus === 'ranked' &&
+                          (row.isNonDominated || row.paretoFront === 1) ? (
+                            <button
                               type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openWhyOptimalForRow(row);
-                              }}
-                              className="h-6 px-2 text-[10px] gap-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                              title="Inspect why this candidate is on Pareto Front 1"
+                              onClick={() => openWhyOptimalForRow(row)}
+                              className="inline-flex min-h-[28px] items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/45 px-2 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-950/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                             >
-                              <Sparkles className="h-3 w-3" />
-                              Why Optimal?
-                            </Button>
+                              <Sparkles className="h-3 w-3" aria-hidden="true" />
+                              <span>Why Optimal?</span>
+                            </button>
                           ) : row.rankingStatus === 'ranked' ? (
-                            <span className="text-[10px] text-slate-400 font-mono">Front {row.paretoFront}</span>
+                            <span className="font-mono text-[10px] text-slate-400">
+                              Front {row.paretoFront}
+                            </span>
                           ) : (
-                            <span className="text-[10px] text-slate-300">—</span>
+                            <span className="text-[10px] text-slate-600">—</span>
                           )}
                         </td>
                       </tr>
 
-                      {/* Expandable Deep-Dive Inspection Panel */}
                       {isExpanded && (
-                        <tr className="bg-slate-50/90 border-b border-slate-200">
-                          <td colSpan={16} className="p-4 space-y-4">
-                            <div className="bg-white rounded-lg border border-slate-200 p-4 shadow-2xs space-y-4">
-                              {/* Header & Quick Actions */}
-                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                                <div>
-                                  <div className="flex items-center gap-2">
-                                    <h4 className="font-mono text-xs font-bold text-slate-900">{row.candidateId}</h4>
-                                    {renderStructuralStatusBadge(row.structuralStatus)}
-                                    {row.identicalToTarget ? (
-                                      <Badge variant="outline" className="border-amber-200 text-amber-700 bg-amber-50 text-[10px]">
-                                        Identical to Target
-                                      </Badge>
-                                    ) : (
-                                      <Badge variant="outline" className="border-blue-200 text-blue-700 bg-blue-50 text-[10px]">
-                                        Novel Variant
-                                      </Badge>
-                                    )}
-                                  </div>
-                                  <p className="text-[11px] text-slate-500 mt-0.5">
-                                    Length: {row.candidate.sequence_length} AA | Generation: {row.candidate.generation_types?.join(', ') || 'ordinary'} | Occurrence: {row.occurrenceCount}x
-                                  </p>
-                                </div>
-
-                                <div className="flex items-center gap-2">
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={(e) => handleCopySequence(row, e)}
-                                    className="h-7 text-xs gap-1 border-slate-300 text-slate-700"
-                                  >
-                                    {copiedCandidateId === row.candidateId ? (
-                                      <>
-                                        <Check className="h-3 w-3 text-emerald-600" />
-                                        Copied
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Copy className="h-3 w-3" />
-                                        Copy Sequence
-                                      </>
-                                    )}
-                                  </Button>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={(e) => handleDownloadFasta(row, e)}
-                                    className="h-7 text-xs gap-1 border-slate-300 text-slate-700"
-                                  >
-                                    {copiedFastaId === row.candidateId ? (
-                                      <>
-                                        <Check className="h-3 w-3 text-emerald-600" />
-                                        Saved
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Download className="h-3 w-3" />
-                                        Download FASTA
-                                      </>
-                                    )}
-                                  </Button>
-                                </div>
-                              </div>
-
-                              {/* Pareto Multi-Objective Ranking Status Card */}
-                              <div className="p-3 rounded-md bg-indigo-50/50 border border-indigo-200/80 text-xs space-y-1.5">
-                                <div className="font-semibold text-slate-800 flex items-center justify-between">
-                                  <div className="flex items-center gap-1.5 text-indigo-950">
-                                    <Award className="h-4 w-4 text-indigo-600" />
-                                    <span>Pareto Optimization Status ({getProfileById(selectedProfileId)?.name})</span>
-                                  </div>
-                                  <div className="flex items-center gap-2">
-                                    {row.rankingStatus === 'ranked' && (row.isNonDominated || row.paretoFront === 1) && (
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => openWhyOptimalForRow(row)}
-                                        className="h-6 px-2 text-[10px] gap-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                                      >
-                                        <Sparkles className="h-3 w-3" />
-                                        Why Optimal?
-                                      </Button>
-                                    )}
-                                    {row.rankingStatus === 'ranked' ? (
-                                      <Badge className={row.isNonDominated || row.paretoFront === 1 ? 'bg-emerald-600 text-white font-mono text-[10px]' : 'bg-indigo-600 text-white font-mono text-[10px]'}>
-                                        {row.isNonDominated || row.paretoFront === 1 ? 'Pareto Optimal (Front 1)' : `Front ${row.paretoFront}`}
-                                      </Badge>
-                                    ) : row.rankingStatus === 'ineligible' ? (
-                                    <Badge variant="outline" className="border-amber-300 text-amber-800 bg-amber-50 font-mono text-[10px]">
-                                      Ineligible
-                                    </Badge>
-                                    ) : (
-                                      <Badge variant="outline" className="border-slate-300 text-slate-600 bg-white font-mono text-[10px]">
-                                        Unranked
-                                      </Badge>
-                                    )}
-                                  </div>
-                                </div>
-                                {row.rankingStatus === 'ranked' ? (
-                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px] text-slate-700 font-mono">
-                                    <div>Rank: <span className="font-bold text-slate-900">{row.paretoRank}</span></div>
-                                    <div>Front: <span className="font-bold text-slate-900">{row.paretoFront}</span></div>
-                                    <div>Non-Dominated: <span className="font-bold text-slate-900">{row.isNonDominated || row.paretoFront === 1 ? 'True' : 'False'}</span></div>
-                                    <div>Crowding Dist: <span className="font-bold text-slate-900">{row.crowdingDistance !== null && row.crowdingDistance !== undefined ? Number(row.crowdingDistance).toFixed(4) : '—'}</span></div>
-                                  </div>
-                                ) : row.rankingStatus === 'ineligible' ? (
-                                  <div className="text-[11px] text-amber-800 pt-0.5">
-                                    <span className="font-semibold">Ineligible Reason:</span> {row.ineligibleReason || 'Missing required biophysical or structural metrics.'}
-                                  </div>
-                                ) : (
-                                  <div className="text-[11px] text-slate-500 italic pt-0.5">
-                                    Candidate has not been ranked under active profile {getProfileById(selectedProfileId)?.name}.
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Sequence Display */}
-                              <div>
-                                <div className="text-[11px] font-semibold text-slate-600 mb-1 flex items-center justify-between">
-                                  <span>Canonical Amino Acid Sequence</span>
-                                  <span className="font-mono text-slate-400 font-normal">20 canonical alphabet</span>
-                                </div>
-                                <div className="p-2.5 rounded bg-slate-950 text-slate-100 font-mono text-[11px] tracking-wider break-all select-all leading-relaxed max-h-28 overflow-y-auto">
-                                  {row.candidate.sequence}
-                                </div>
-                              </div>
-
-                              {/* Two-Column Deep-Dive Metrics Grid */}
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 text-xs">
-                                {/* Left Column: Biophysical Properties & Generators */}
-                                <div className="space-y-3">
-                                  {/* Property Predictions */}
-                                  <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
-                                    <div className="font-semibold text-slate-800 mb-2 flex items-center gap-1.5">
-                                      <Droplets className="h-3.5 w-3.5 text-blue-600" />
-                                      Predicted Biophysical Properties
-                                    </div>
-                                    <div className="space-y-1.5 text-[11px]">
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Predicted Aqueous Solubility (E. coli):</span>
-                                        <span className="font-mono font-semibold text-slate-800">
-                                          {row.solubilityScore !== null ? `${row.solubilityScore.toFixed(3)} / 1.0` : '—'}
-                                        </span>
-                                      </div>
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Solubility Status:</span>
-                                        <span className="capitalize font-medium text-slate-700">{row.solubilityStatus}</span>
-                                      </div>
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Predicted Melting Temperature (Tm):</span>
-                                        <span className="font-mono font-semibold text-slate-800">
-                                          {row.tmScore !== null ? `${row.tmScore.toFixed(1)} °C` : '—'}
-                                        </span>
-                                      </div>
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Thermostability Status:</span>
-                                        <span className="capitalize font-medium text-slate-700">{row.tmStatus}</span>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* Generator Native Scores */}
-                                  <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
-                                    <div className="font-semibold text-slate-800 mb-2 flex items-center gap-1.5">
-                                      <Dna className="h-3.5 w-3.5 text-purple-600" />
-                                      Native Model Sampling Scores
-                                    </div>
-                                    <p className="text-[10px] text-slate-400 mb-2">
-                                      Scores reflect native model loss / log-likelihood. Scales differ per model architecture and are not directly comparable.
-                                    </p>
-                                    <div className="space-y-1 text-[11px]">
-                                      {Object.entries(row.candidate.model_scores || {}).map(([modelKey, val]) => (
-                                        <div key={modelKey} className="flex justify-between font-mono">
-                                          <span className="text-slate-600 capitalize">{modelKey}:</span>
-                                          <span className="font-semibold text-slate-800">
-                                            {val !== null && val !== undefined ? val.toFixed(4) : '—'}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {/* Right Column: 3D Structural Metrics & Superposition */}
-                                <div className="space-y-3">
-                                  <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
-                                    <div className="font-semibold text-slate-800 mb-2 flex items-center gap-1.5">
-                                      <Compass className="h-3.5 w-3.5 text-indigo-600" />
-                                      Rigid-Body Superposition Metrics
-                                    </div>
-                                    <div className="space-y-1.5 text-[11px]">
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Fixed-Alignment TM-Score:</span>
-                                        <span className="font-mono font-bold text-indigo-700">
-                                          {row.fixedAlignmentTmScore !== null ? `${row.fixedAlignmentTmScore.toFixed(4)} / 1.0` : '—'}
-                                        </span>
-                                      </div>
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Cα RMSD:</span>
-                                        <span className="font-mono font-semibold text-slate-800">
-                                          {row.alignedRmsd !== null ? `${row.alignedRmsd.toFixed(3)} Å` : '—'}
-                                        </span>
-                                      </div>
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Alignment Length:</span>
-                                        <span className="font-mono text-slate-800">
-                                          {row.alignmentLength !== null ? `${row.alignmentLength} residue pairs` : '—'}
-                                        </span>
-                                      </div>
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Target-Normalized Seq Identity:</span>
-                                        <span className="font-mono text-slate-800">
-                                          {row.sequenceIdentity !== null ? `${(row.sequenceIdentity * 100).toFixed(2)}%` : '—'}
-                                        </span>
-                                      </div>
-                                      <div className="flex justify-between">
-                                        <span className="text-slate-500">Mean pLDDT (Confidence):</span>
-                                        <span className="font-mono text-slate-800">
-                                          {row.meanPlddt !== null ? `${row.meanPlddt.toFixed(1)} / 100` : '—'}
-                                        </span>
-                                      </div>
-                                      {row.evaluatedAt && (
-                                        <div className="flex justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-200">
-                                          <span>Evaluated At:</span>
-                                          <span>{new Date(row.evaluatedAt).toLocaleString()}</span>
-                                        </div>
-                                      )}
-                                    </div>
-
-                                    {/* Warnings / Skip Reason / Error Message */}
-                                    {row.structuralSkipReason && (
-                                      <div className="mt-2 p-2 rounded bg-amber-50 text-amber-800 text-[10px]">
-                                        <strong>Skip Reason:</strong> {row.structuralSkipReason}
-                                      </div>
-                                    )}
-                                    {row.structuralErrorMessage && (
-                                      <div className="mt-2 p-2 rounded bg-rose-50 text-rose-800 text-[10px]">
-                                        <strong>Error:</strong> {row.structuralErrorMessage}
-                                      </div>
-                                    )}
-                                    {row.structuralWarnings && row.structuralWarnings.length > 0 && (
-                                      <div className="mt-2 p-2 rounded bg-slate-100 text-slate-600 text-[10px] space-y-0.5">
-                                        <strong>Warnings:</strong>
-                                        {row.structuralWarnings.map((w, wIdx) => (
-                                          <div key={wIdx}>• {w}</div>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  {/* Generation Provenance Details */}
-                                  {row.candidate.generation_provenance && row.candidate.generation_provenance.length > 0 && (
-                                    <div className="p-3 rounded-md bg-slate-50 border border-slate-200 text-[10px]">
-                                      <div className="font-semibold text-slate-700 mb-1">Sampling Provenance</div>
-                                      <div className="space-y-1">
-                                        {row.candidate.generation_provenance.map((prov, provIdx) => (
-                                          <div key={provIdx} className="flex justify-between font-mono text-slate-500">
-                                            <span>{prov.model_name} (T={String(prov.generation_parameters?.temperature ?? 'default')}, seed={String(prov.generation_parameters?.seed ?? 'none')})</span>
-                                            <span>raw={prov.raw_score !== null ? prov.raw_score.toFixed(4) : '—'}</span>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
+                        <tr id={detailId} className="bg-[#040914]/90">
+                          <td colSpan={15} className="p-4">
+                            {renderExpandedDetail(row)}
                           </td>
                         </tr>
                       )}
@@ -1874,7 +2040,94 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
             </tbody>
           </table>
         </div>
-      </CardContent>
+
+        {/* Mobile Leaderboard Cards */}
+        <div className="space-y-3 md:hidden">
+          {sortedRows.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-[#070e1d] p-6 text-center text-xs text-slate-400">
+              No candidates match current filters.
+            </div>
+          ) : (
+            sortedRows.map((row) => {
+              const isExpanded = expandedCandidateId === row.candidateId;
+              const detailId = `lb-mob-${row.candidateId}`;
+              return (
+                <div
+                  key={row.candidateId}
+                  className="space-y-3 rounded-xl border border-slate-800 bg-[#070e1d] p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-cyan-200">
+                      {row.candidateId}
+                    </span>
+                    {renderStructuralStatusBadge(row.structuralStatus)}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div>
+                      <span className="text-slate-400">Mean pLDDT [0–100]:</span>{' '}
+                      <span className="font-mono text-white">
+                        {row.meanPlddt !== null ? row.meanPlddt.toFixed(1) : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">TM-like:</span>{' '}
+                      <span className="font-mono text-cyan-200">
+                        {row.fixedAlignmentTmScore !== null
+                          ? row.fixedAlignmentTmScore.toFixed(4)
+                          : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Cα RMSD:</span>{' '}
+                      <span className="font-mono text-white">
+                        {row.alignedRmsd !== null ? `${row.alignedRmsd.toFixed(4)} Å` : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Pairs:</span>{' '}
+                      <span className="font-mono text-slate-200">
+                        {row.alignmentLength ?? '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleExpandCandidate(row.candidateId)}
+                      aria-expanded={isExpanded}
+                      aria-controls={detailId}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded border border-slate-700 bg-[#0b1426] px-2.5 py-1 text-[11px] font-medium text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    >
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>{isExpanded ? 'Hide Details' : 'Inspect Details'}</span>
+                    </button>
+
+                    {row.rankingStatus === 'ranked' &&
+                      (row.isNonDominated || row.paretoFront === 1) && (
+                        <button
+                          type="button"
+                          onClick={() => openWhyOptimalForRow(row)}
+                          className="inline-flex min-h-[32px] items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/45 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                        >
+                          <Sparkles className="h-3 w-3" aria-hidden="true" />
+                          <span>Why Optimal?</span>
+                        </button>
+                      )}
+                  </div>
+
+                  {isExpanded && <div id={detailId}>{renderExpandedDetail(row)}</div>}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
 
       <WhyOptimalModal
         open={Boolean(whyOptimalTarget)}
@@ -1884,7 +2137,10 @@ export const CandidateLeaderboardCard: React.FC<CandidateLeaderboardCardProps> =
         candidate={whyOptimalTarget}
         rankingData={rankingData}
         selectedProfileId={rankingData?.profile_id || selectedProfileId}
+        surface="dark"
       />
-    </Card>
+    </section>
   );
 };
+
+export default CandidateLeaderboardCard;

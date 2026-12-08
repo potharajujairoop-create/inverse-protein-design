@@ -60,3 +60,116 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* ============================================================================
+ * ProteoNova Landing Page Animations (GPU-composited CSS, Reduced-Motion Safe)
+ * ============================================================================ */
+
+@keyframes pnFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pnFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -10px, 0);
+  }
+}
+
+@keyframes pnProteinDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-1.5deg) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0) rotate(1.5deg) scale(1.015);
+  }
+}
+
+@keyframes pnSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pnFlowDash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.pn-hero-enter {
+  opacity: 0;
+  animation: pnFadeUp 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pn-delay-100 { animation-delay: 100ms; }
+.pn-delay-200 { animation-delay: 200ms; }
+.pn-delay-300 { animation-delay: 300ms; }
+.pn-delay-400 { animation-delay: 400ms; }
+
+.pn-float-particle {
+  animation: pnFloat var(--pn-dur, 7s) ease-in-out var(--pn-delay, 0s) infinite;
+}
+
+.pn-protein-drift {
+  animation: pnProteinDrift 11s ease-in-out infinite;
+  transform-origin: center center;
+}
+
+.pn-orbit-ring {
+  animation: pnSpinSlow 42s linear infinite;
+  transform-origin: center center;
+}
+
+.pn-orbit-ring-reverse {
+  animation: pnSpinSlow 58s linear infinite reverse;
+  transform-origin: center center;
+}
+
+.pn-workflow-dash {
+  stroke-dasharray: 6 6;
+  animation: pnFlowDash 1.8s linear infinite;
+}
+
+.pn-reveal {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0);
+  transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1), transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pn-reveal-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pn-hero-enter,
+  .pn-float-particle,
+  .pn-protein-drift,
+  .pn-orbit-ring,
+  .pn-orbit-ring-reverse,
+  .pn-workflow-dash {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .pn-reveal,
+  .pn-reveal-visible {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+}

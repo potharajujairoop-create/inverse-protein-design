@@ -1,9 +1,5 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import {
   Thermometer,
   Download,
@@ -15,6 +11,7 @@ import {
   Clock,
   PackageCheck,
   FileCode,
+  Info,
 } from 'lucide-react';
 import {
   BatchPropertyPredictionResponse,
@@ -25,6 +22,11 @@ import {
   downloadThermostabilityBundle,
   importThermostabilityResults,
 } from '@/services/apiServices';
+import {
+  PropertyStatusBadge,
+  MockStatusBadge,
+  formatIsoTimestamp,
+} from './PropertyBadgeHelpers';
 
 interface ThermostabilityColabCardProps {
   generationId: string;
@@ -43,18 +45,28 @@ export const ThermostabilityColabCard: React.FC<ThermostabilityColabCardProps> =
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [downloadSuccessMsg, setDownloadSuccessMsg] = useState<string | null>(null);
 
-  // 1. Export Mutation
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const revokeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (revokeTimerRef.current !== null) {
+        window.clearTimeout(revokeTimerRef.current);
+      }
+    };
+  }, []);
+
   const exportMutation = useMutation({
     mutationFn: (genId: string) => exportThermostabilityForColab(genId),
     onSuccess: (data) => {
       setExportData(data);
       setDownloadError(null);
+      setDownloadSuccessMsg(null);
     },
   });
 
-  // 2. Import Mutation
   const importMutation = useMutation({
     mutationFn: async ({ genId, file }: { genId: string; file: File }) => {
       const formData = new FormData();
@@ -70,43 +82,42 @@ export const ThermostabilityColabCard: React.FC<ThermostabilityColabCardProps> =
     },
   });
 
-  // Trigger Export
   const handleExport = () => {
     exportMutation.mutate(generationId);
   };
 
-  // Trigger Download
   const handleDownload = async () => {
     if (!generationId) return;
     setIsDownloading(true);
     setDownloadError(null);
+    setDownloadSuccessMsg(null);
 
     let objectUrl: string | null = null;
     let link: HTMLAnchorElement | null = null;
 
     try {
       const blob = await downloadThermostabilityBundle(generationId);
+      const filename = exportData?.export_zip_filename || `${generationId}_tmprot_export.zip`;
       objectUrl = window.URL.createObjectURL(blob);
       link = document.createElement('a');
       link.href = objectUrl;
-      link.download = exportData?.export_zip_filename || `${generationId}_tmprot_export.zip`;
+      link.download = filename;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       link = null;
 
-      // Defer URL revocation to allow browser time to initiate download stream
       const urlToRevoke = objectUrl;
-      objectUrl = null; // Transferred to cleanup timer
-      window.setTimeout(() => {
+      objectUrl = null;
+      revokeTimerRef.current = window.setTimeout(() => {
         window.URL.revokeObjectURL(urlToRevoke);
+        revokeTimerRef.current = null;
       }, 1000);
+      setDownloadSuccessMsg(`Downloaded ${filename}`);
     } catch (err) {
-      // Clean up anchor element if still attached to DOM
       if (link && link.parentNode) {
         link.parentNode.removeChild(link);
       }
-      // Ensure immediate object URL cleanup if an exception occurs
       if (objectUrl) {
         window.URL.revokeObjectURL(objectUrl);
       }
@@ -118,316 +129,340 @@ export const ThermostabilityColabCard: React.FC<ThermostabilityColabCardProps> =
     }
   };
 
-  // File selection
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      const file = e.target.files[0];
-      setSelectedFile(file);
+      setSelectedFile(e.target.files[0]);
     }
   };
 
-  // Trigger Import
   const handleImport = () => {
     if (!selectedFile || !generationId) return;
     importMutation.mutate({ genId: generationId, file: selectedFile });
-  };
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'completed':
-        return <Badge variant="success">Completed</Badge>;
-      case 'partially_completed':
-        return <Badge variant="warning">Partially Completed</Badge>;
-      case 'failed':
-        return <Badge variant="destructive">Failed</Badge>;
-      case 'no_eligible_candidates':
-        return <Badge variant="secondary">No Eligible Candidates</Badge>;
-      default:
-        return <Badge variant="outline">{status}</Badge>;
-    }
   };
 
   const activeBatch = importMutation.data || latestBatch;
   const tmprotItems = activeBatch?.items.filter((item) => item.thermostability !== null) || [];
 
   return (
-    <Card className="border border-slate-200 shadow-sm bg-white">
-      <CardHeader className="pb-3 border-b border-slate-100">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-lg bg-orange-100 flex items-center justify-center text-orange-700">
-              <Thermometer className="h-5 w-5" />
+    <section
+      aria-labelledby="tmprot-card-title"
+      className="flex flex-col overflow-hidden rounded-xl border border-slate-800/90 bg-[#0b1426]/95 shadow-lg shadow-slate-950/35"
+    >
+      {/* Header */}
+      <div className="border-b border-slate-800/80 bg-[#070e1d]/90 p-5 space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/35 bg-amber-500/15 text-amber-300">
+              <Thermometer className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <CardTitle className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                Thermostability Prediction (TmProt Colab)
-                <Badge variant="outline" className="text-[10px] font-mono text-orange-700 border-orange-200 bg-orange-50">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 id="tmprot-card-title" className="text-base font-semibold text-white">
+                  Thermostability Prediction
+                </h3>
+                <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
                   loschmidt/TmProt
-                </Badge>
-              </CardTitle>
-              <CardDescription className="text-xs text-slate-500">
-                In silico melting temperature ($T_m$ in &deg;C) via remote GPU batch workflow
-              </CardDescription>
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Computational melting temperature Tm (°C; higher is better) via external Google Colab GPU batch workflow. Not experimental.
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              onClick={handleExport}
-              disabled={exportMutation.isPending || !generationId || candidatesCount === 0}
-              className="gap-2 bg-orange-600 hover:bg-orange-700 text-white text-xs h-9 px-4 font-medium"
-            >
-              {exportMutation.isPending ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Preparing Bundle...
-                </>
-              ) : (
-                <>
-                  <FileArchive className="h-3.5 w-3.5" />
-                  Prepare TmProt Colab Bundle
-                </>
-              )}
-            </Button>
-          </div>
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exportMutation.isPending || !generationId || candidatesCount === 0}
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-2 rounded-lg border border-amber-500/45 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+          >
+            {exportMutation.isPending ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <span>Preparing Bundle...</span>
+              </>
+            ) : (
+              <>
+                <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Prepare TmProt Colab Bundle</span>
+              </>
+            )}
+          </button>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent className="pt-4 space-y-4">
-        {/* Error Alerts */}
+      {/* Body */}
+      <div className="flex-1 p-5 space-y-4">
+        {/* Scientific Specs Strip */}
+        <dl className="grid grid-cols-2 gap-3 rounded-lg border border-slate-800/80 bg-[#070e1d] p-3.5 text-xs sm:grid-cols-4">
+          <div>
+            <dt className="text-[11px] text-slate-400">Base Architecture</dt>
+            <dd className="mt-0.5 font-medium text-white">TmProt + ESM2-650M</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-slate-400">Runtime</dt>
+            <dd className="mt-0.5 font-mono text-amber-200">External Colab GPU</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-slate-400">Sequence Range</dt>
+            <dd className="mt-0.5 font-mono text-slate-200">20–510 canonical AA</dd>
+          </div>
+          <div>
+            <dt className="text-[11px] text-slate-400">Output &amp; Units</dt>
+            <dd className="mt-0.5 font-medium text-emerald-300">Tm (°C), higher better</dd>
+          </div>
+        </dl>
+
+        {/* Export / Download / Import Alerts */}
         {exportMutation.isError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle className="text-xs font-semibold">TmProt Export Failed</AlertTitle>
-            <AlertDescription className="text-xs mt-1">
-              {exportMutation.error instanceof Error
-                ? exportMutation.error.message
-                : 'Failed to prepare TmProt export package.'}
-            </AlertDescription>
-          </Alert>
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-red-500/40 bg-red-950/35 p-3.5 text-xs text-red-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-red-200">TmProt Export Failed</p>
+              <p className="mt-0.5 text-red-100/90">
+                {exportMutation.error instanceof Error
+                  ? exportMutation.error.message
+                  : 'Failed to prepare TmProt export package.'}
+              </p>
+            </div>
+          </div>
         )}
 
         {downloadError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle className="text-xs font-semibold">Download Failed</AlertTitle>
-            <AlertDescription className="text-xs mt-1">{downloadError}</AlertDescription>
-          </Alert>
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-red-500/40 bg-red-950/35 p-3.5 text-xs text-red-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-red-200">Download Failed</p>
+              <p className="mt-0.5 text-red-100/90">{downloadError}</p>
+            </div>
+          </div>
         )}
 
         {importMutation.isError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle className="text-xs font-semibold">TmProt Import Failed</AlertTitle>
-            <AlertDescription className="text-xs mt-1">
-              {importMutation.error instanceof Error
-                ? importMutation.error.message
-                : 'Failed to import and reconcile TmProt results.'}
-            </AlertDescription>
-          </Alert>
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-red-500/40 bg-red-950/35 p-3.5 text-xs text-red-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-red-200">TmProt Import Validation Failed</p>
+              <p className="mt-0.5 text-red-100/90">
+                {importMutation.error instanceof Error
+                  ? importMutation.error.message
+                  : 'Failed to import and reconcile TmProt results.'}
+              </p>
+            </div>
+          </div>
         )}
 
-        {/* Workflow Steps Card */}
-        <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-3">
-          <span className="text-xs font-semibold text-slate-800 block">
+        {/* 3-Step Google Colab GPU Execution Lifecycle */}
+        <div className="rounded-lg border border-slate-800/80 bg-[#070e1d] p-4 space-y-3">
+          <span className="block text-xs font-semibold text-white">
             Google Colab GPU Execution Lifecycle
           </span>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            {/* Step 1: Export & Download */}
-            <div className="p-3 rounded-md bg-white border border-slate-200 space-y-2">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                <span className="h-5 w-5 rounded-full bg-orange-100 text-orange-800 flex items-center justify-center text-[11px] font-bold">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-xs">
+            {/* Step 1 */}
+            <div className="rounded-lg border border-slate-800 bg-[#040914] p-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-amber-500/40 bg-amber-500/15 font-mono text-[11px] font-bold text-amber-200">
                   1
                 </span>
-                Prepare & Download
+                <span>Export &amp; Download</span>
               </div>
-              <p className="text-[11px] text-slate-500">
-                Generate deterministic ZIP bundle containing candidate sequences and manifest.
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Package candidate FASTA and SHA-256 manifest ZIP bundle.
               </p>
               {exportData ? (
-                <div className="space-y-2 pt-1 border-t border-slate-100">
-                  <div className="text-[11px] text-slate-600">
-                    <span className="block font-medium text-slate-700">Package Ready:</span>
-                    <span className="font-mono text-[10px] text-slate-500 block truncate">
-                      {exportData.export_zip_filename}
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      Candidates: <strong>{exportData.candidate_count}</strong>
-                    </span>
-                  </div>
-                  <Button
+                <div className="space-y-2 border-t border-slate-800 pt-2">
+                  <span
+                    className="block truncate font-mono text-[10px] text-cyan-200"
+                    title={exportData.export_zip_filename}
+                  >
+                    {exportData.export_zip_filename}
+                  </span>
+                  <span className="block text-[10px] text-slate-400">
+                    Exported: <strong className="text-white">{exportData.candidate_count}</strong> candidates
+                  </span>
+                  <button
+                    type="button"
                     onClick={handleDownload}
                     disabled={isDownloading}
-                    size="sm"
-                    variant="outline"
-                    className="w-full gap-1.5 text-xs h-8 border-orange-300 text-orange-700 hover:bg-orange-50"
+                    className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                   >
                     {isDownloading ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     ) : (
-                      <Download className="h-3 w-3" />
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                    Download Colab Bundle
-                  </Button>
+                    <span>Download Colab Bundle</span>
+                  </button>
+                  {downloadSuccessMsg && (
+                    <p role="status" className="text-[10px] text-emerald-300">
+                      {downloadSuccessMsg}
+                    </p>
+                  )}
                 </div>
               ) : (
-                <p className="text-[11px] text-slate-400 italic pt-1">
-                  Click "Prepare TmProt Colab Bundle" above to initiate.
+                <p className="pt-1 text-[11px] italic text-slate-500">
+                  Click &quot;Prepare TmProt Colab Bundle&quot; above to initiate.
                 </p>
               )}
             </div>
 
-            {/* Step 2: Colab Execution Instructions */}
-            <div className="p-3 rounded-md bg-white border border-slate-200 space-y-2">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                <span className="h-5 w-5 rounded-full bg-blue-100 text-blue-800 flex items-center justify-center text-[11px] font-bold">
+            {/* Step 2 */}
+            <div className="rounded-lg border border-slate-800 bg-[#040914] p-3.5 space-y-2">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-cyan-500/40 bg-cyan-500/15 font-mono text-[11px] font-bold text-cyan-200">
                   2
                 </span>
-                Run in Google Colab
+                <span>Run in Google Colab</span>
               </div>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Open the project notebook in Google Colab (GPU runtime):
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Execute GPU inference using the repository notebook:
               </p>
-              <div className="p-2 rounded bg-slate-50 border border-slate-100 font-mono text-[10px] text-slate-700 flex items-center gap-1.5">
-                <FileCode className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                <span className="truncate">notebooks/tmprot_batch_inference.ipynb</span>
+              <div className="flex items-center gap-1.5 rounded border border-slate-800 bg-[#0b1426] p-2 font-mono text-[10px] text-cyan-200">
+                <FileCode className="h-3.5 w-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
+                <span className="truncate" title="notebooks/tmprot_batch_inference.ipynb">
+                  notebooks/tmprot_batch_inference.ipynb
+                </span>
               </div>
-              <ol className="list-decimal list-inside text-[10px] text-slate-600 space-y-0.5 pt-1">
-                <li>Upload the downloaded ZIP bundle.</li>
-                <li>Execute GPU inference with ESM2-650M.</li>
-                <li>Download the return results archive (.zip or .json).</li>
+              <ol className="list-decimal list-inside space-y-0.5 pt-1 text-[10px] text-slate-400">
+                <li>Upload the exported ZIP bundle.</li>
+                <li>Run ESM2-650M + TmProt on Colab GPU.</li>
+                <li>Download the return archive (.zip or .json).</li>
               </ol>
             </div>
 
-            {/* Step 3: Ingest Predictions */}
-            <div className="p-3 rounded-md bg-white border border-slate-200 space-y-2">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                <span className="h-5 w-5 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center text-[11px] font-bold">
+            {/* Step 3 */}
+            <div className="rounded-lg border border-slate-800 bg-[#040914] p-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-500/15 font-mono text-[11px] font-bold text-emerald-200">
                   3
                 </span>
-                Import Predictions
+                <span>Import Predictions</span>
               </div>
-              <p className="text-[11px] text-slate-500">
-                Upload the return archive (.zip or .json) from Colab to reconcile and persist $T_m$ scores:
+              <p className="text-[11px] text-slate-400">
+                Upload the returned archive (.zip or .json) to reconcile and persist Tm (°C) scores:
               </p>
-              <input
-                type="file"
-                ref={fileInputRef}
-                accept=".zip,.json"
-                onChange={handleFileChange}
-                className="hidden"
-                id="tmprot-file-upload"
-              />
               <label
                 htmlFor="tmprot-file-upload"
-                className="flex items-center justify-center gap-1.5 px-3 py-2 border border-dashed border-slate-300 rounded cursor-pointer hover:bg-slate-50 text-[11px] text-slate-600"
+                className="flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-700 bg-[#0b1426] px-3 py-2 text-[11px] text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-white focus-within:ring-2 focus-within:ring-cyan-400"
               >
-                <Upload className="h-3 w-3 text-slate-400" />
+                <input
+                  id="tmprot-file-upload"
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".zip,.json"
+                  onChange={handleFileChange}
+                  className="sr-only"
+                />
+                <Upload className="h-3.5 w-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
                 {selectedFile ? (
-                  <span className="truncate max-w-[150px] font-medium text-slate-800">
+                  <span className="max-w-[160px] truncate font-medium text-cyan-200" title={selectedFile.name}>
                     {selectedFile.name}
                   </span>
                 ) : (
-                  'Select Results (.zip, .json)'
+                  <span>Select Results (.zip, .json)</span>
                 )}
               </label>
-              <Button
+              <button
+                type="button"
                 onClick={handleImport}
                 disabled={!selectedFile || importMutation.isPending}
-                size="sm"
-                className="w-full gap-1.5 text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white font-medium"
+                className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition-all hover:from-emerald-400 hover:to-teal-400 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
                 {importMutation.isPending ? (
                   <>
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    Validating & Ingesting...
+                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    <span>Validating &amp; Ingesting...</span>
                   </>
                 ) : (
                   <>
-                    <PackageCheck className="h-3 w-3" />
-                    Import Colab Results
+                    <PackageCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Import Colab Results</span>
                   </>
                 )}
-              </Button>
+              </button>
             </div>
           </div>
         </div>
 
-        {/* Latest Batch Execution Status Banner */}
+        {/* Length Restriction Disclosure */}
+        <div className="flex items-start gap-2 rounded-lg border border-slate-800 bg-[#070e1d] px-3.5 py-2.5 text-[11px] text-slate-300">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
+          <span>
+            <strong className="text-white">Length Policy (20–510 AA):</strong> To prevent ESM2 max_length=512 truncation, the exporter rejects the entire batch if any candidate sequence is shorter than 20 or longer than 510 canonical residues.
+          </span>
+        </div>
+
+        {/* Thermostability Import Summary & Item List */}
         {activeBatch && tmprotItems.length > 0 && (
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-white shadow-xs space-y-2.5">
+          <div className="rounded-lg border border-slate-800/80 bg-[#070e1d] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-800">Thermostability Import Status:</span>
-                {getStatusBadge(activeBatch.status)}
+                <span className="text-xs font-semibold text-white">Thermostability Cohort Status:</span>
+                <PropertyStatusBadge status={activeBatch.status} />
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                <Clock className="h-3 w-3" />
-                {activeBatch.timestamp ? new Date(activeBatch.timestamp).toLocaleTimeString() : 'Recent'}
-              </div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Clock className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                <span>{formatIsoTimestamp(activeBatch.timestamp)}</span>
+              </span>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 text-center pt-1 border-t border-slate-100">
-              <div className="p-2 rounded bg-slate-50">
-                <span className="text-[10px] text-slate-500 block uppercase tracking-wider">Total</span>
-                <span className="text-sm font-semibold text-slate-800">{activeBatch.total_candidates}</span>
-              </div>
-              <div className="p-2 rounded bg-emerald-50">
-                <span className="text-[10px] text-emerald-600 block uppercase tracking-wider">Completed</span>
-                <span className="text-sm font-semibold text-emerald-700">{activeBatch.completed_candidates}</span>
-              </div>
-              <div className="p-2 rounded bg-amber-50">
-                <span className="text-[10px] text-amber-600 block uppercase tracking-wider">Partial</span>
-                <span className="text-sm font-semibold text-amber-700">{activeBatch.partially_completed_candidates}</span>
-              </div>
-              <div className="p-2 rounded bg-red-50">
-                <span className="text-[10px] text-red-600 block uppercase tracking-wider">Failed</span>
-                <span className="text-sm font-semibold text-red-700">{activeBatch.failed_candidates}</span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Individual TmProt Predictions Summary List */}
-        {tmprotItems.length > 0 && (
-          <div className="space-y-1.5">
-            <span className="text-xs font-semibold text-slate-700 block">
-              Recent Thermostability Predictions ({tmprotItems.length})
-            </span>
-            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1 divide-y divide-slate-100">
+            <div className="max-h-56 divide-y divide-slate-800/80 overflow-y-auto rounded-lg border border-slate-800 bg-[#040914] px-3 py-1">
               {tmprotItems.map((item) => {
                 const tm = item.thermostability;
                 if (!tm) return null;
 
                 return (
-                  <div key={item.candidate_id} className="pt-1.5 flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] text-slate-700 font-medium">
-                        {item.candidate_id.length > 18 ? `${item.candidate_id.slice(0, 18)}...` : item.candidate_id}
+                  <div key={item.candidate_id} className="py-2.5 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <code className="truncate font-mono text-[11px] font-semibold text-cyan-200" title={item.candidate_id}>
+                          {item.candidate_id}
+                        </code>
+                        <PropertyStatusBadge status={tm.status} />
+                        <MockStatusBadge isMock={tm.is_mock} />
+                      </div>
+
+                      <span
+                        className="font-mono text-xs font-bold text-amber-200 tabular-nums shrink-0"
+                        title={
+                          tm.status === 'predicted' && tm.raw_score !== null
+                            ? `${tm.raw_score} °C`
+                            : 'Unavailable'
+                        }
+                      >
+                        {tm.status === 'predicted' && tm.raw_score !== null && Number.isFinite(tm.raw_score)
+                          ? `${tm.raw_score.toFixed(1)} °C`
+                          : 'N/A'}
                       </span>
-                      {tm.status === 'predicted' ? (
-                        <Badge variant="outline" className="text-[10px] border-emerald-300 text-emerald-700 bg-emerald-50/50">
-                          predicted
-                        </Badge>
-                      ) : tm.status === 'skipped' ? (
-                        <Badge variant="outline" className="text-[10px] border-amber-300 text-amber-700 bg-amber-50/50">
-                          skipped
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-[10px] border-red-300 text-red-700 bg-red-50/50">
-                          failed
-                        </Badge>
-                      )}
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono font-semibold text-orange-800">
-                        {tm.raw_score !== null && Number.isFinite(tm.raw_score)
-                          ? `${tm.raw_score.toFixed(1)} °C`
-                          : '—'}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+                      <span>
+                        {tm.predictor_name} ({tm.predictor_version})
                       </span>
+                      <span>{formatIsoTimestamp(tm.predicted_at)}</span>
                     </div>
+
+                    {tm.error_message && (
+                      <p className="rounded border border-red-500/35 bg-red-950/35 px-2 py-1 text-[11px] text-red-200">
+                        {tm.error_message}
+                      </p>
+                    )}
+                    {tm.skip_reason && (
+                      <p className="rounded border border-amber-500/35 bg-amber-950/30 px-2 py-1 text-[11px] text-amber-200">
+                        {tm.skip_reason}
+                      </p>
+                    )}
                   </div>
                 );
               })}
@@ -435,17 +470,19 @@ export const ThermostabilityColabCard: React.FC<ThermostabilityColabCardProps> =
           </div>
         )}
 
-        {/* Mandatory Scientific Warning Banner */}
-        <div className="p-3 rounded-md bg-amber-50/70 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2.5">
-          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+        {/* Benchmark Disclaimer */}
+        <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-950/25 p-3.5 text-[11px] text-amber-100">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
           <div className="space-y-1">
-            <strong className="block text-amber-950 font-semibold">Scientific Disclaimer & Generalization Warning:</strong>
-            <p className="leading-relaxed">
-              TmProt provides a computational estimate of protein melting temperature, not an experimental measurement. Independent benchmark evaluations show substantial generalization error (approximately 14–15 &deg;C RMSE on the documented external datasets). Environmental conditions such as pH, salt concentration, and ligands are not modeled. Experimental validation is required.
+            <strong className="block font-semibold text-amber-200">
+              Scientific Disclaimer &amp; Generalization Warning
+            </strong>
+            <p className="leading-relaxed text-amber-100/90">
+              TmProt provides a computational estimate of protein melting temperature Tm (°C), not an experimental measurement. Independent benchmark evaluations report substantial generalization error (approximately 14–15 °C RMSE on documented non-proteomics enzyme benchmarks). Environmental factors such as pH, salt concentration, and ligands are not modeled.
             </p>
           </div>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 };

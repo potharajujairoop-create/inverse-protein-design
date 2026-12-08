@@ -28,6 +28,7 @@ import { formatObjectiveValue } from './ParetoFrontTable';
 export interface ParetoScatterPlotProps {
   candidates: RankingCandidateOutput[];
   profileId?: string;
+  surface?: 'light' | 'dark';
 }
 
 export interface ScatterPointData {
@@ -52,7 +53,18 @@ export const FRONT_COLORS: Record<number, string> = {
   5: '#db2777', // Pink
 };
 
-export function getFrontColor(rank: number): string {
+export const DARK_FRONT_COLORS: Record<number, string> = {
+  1: '#10b981', // Emerald 500
+  2: '#38bdf8', // Sky 400
+  3: '#fbbf24', // Amber 400
+  4: '#a78bfa', // Violet 400
+  5: '#f472b6', // Pink 400
+};
+
+export function getFrontColor(rank: number, surface: 'light' | 'dark' = 'light'): string {
+  if (surface === 'dark') {
+    return DARK_FRONT_COLORS[rank] || '#94a3b8';
+  }
   return FRONT_COLORS[rank] || '#64748b'; // Slate fallback for higher fronts
 }
 
@@ -256,6 +268,7 @@ interface CustomTooltipProps extends TooltipProps<number, string> {
   xAxisKey: string;
   yAxisKey: string;
   effectiveProfileId: string;
+  isDark?: boolean;
 }
 
 const DynamicScatterTooltip: React.FC<CustomTooltipProps> = ({
@@ -264,46 +277,80 @@ const DynamicScatterTooltip: React.FC<CustomTooltipProps> = ({
   xAxisKey,
   yAxisKey,
   effectiveProfileId,
+  isDark = false,
 }) => {
   if (active && payload && payload.length) {
     const data = payload[0].payload as ScatterPointData;
     return (
-      <div className="rounded-lg border border-slate-200 bg-white/95 p-3 shadow-md backdrop-blur-xs text-xs max-w-xs space-y-1.5 z-50">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-          <span className="font-mono font-semibold text-slate-900 truncate max-w-[170px]" title={data.candidateId}>
+      <div
+        className={
+          isDark
+            ? 'rounded-lg border border-slate-700 bg-[#070e1d]/95 p-3 shadow-xl backdrop-blur-xs text-xs text-slate-100 max-w-xs space-y-1.5 z-50'
+            : 'rounded-lg border border-slate-200 bg-white/95 p-3 shadow-md backdrop-blur-xs text-xs max-w-xs space-y-1.5 z-50'
+        }
+      >
+        <div
+          className={
+            isDark
+              ? 'flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5'
+              : 'flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5'
+          }
+        >
+          <span
+            className={
+              isDark
+                ? 'font-mono font-semibold text-white truncate max-w-[170px]'
+                : 'font-mono font-semibold text-slate-900 truncate max-w-[170px]'
+            }
+            title={data.candidateId}
+          >
             {data.candidateId}
           </span>
           <Badge
             variant={data.paretoRank === 1 ? 'success' : 'outline'}
-            className="text-[10px] font-mono px-1.5 py-0"
+            className={
+              isDark
+                ? `text-[10px] font-mono px-1.5 py-0 ${
+                    data.paretoRank === 1
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300'
+                  }`
+                : 'text-[10px] font-mono px-1.5 py-0'
+            }
           >
             Front {data.paretoRank}
           </Badge>
         </div>
 
         <div className="space-y-1 pt-0.5">
-          <div className="flex justify-between items-center text-slate-600">
+          <div className={isDark ? 'flex justify-between items-center gap-3 text-slate-300' : 'flex justify-between items-center gap-3 text-slate-600'}>
             <span>{getObjectiveShortName(xAxisKey)} (X):</span>
-            <span className="font-mono font-semibold text-slate-900">
+            <span className={isDark ? 'font-mono font-semibold text-cyan-200' : 'font-mono font-semibold text-slate-900'}>
               {formatObjectiveValue(data.xVal, xAxisKey)}
             </span>
           </div>
 
-          <div className="flex justify-between items-center text-slate-600">
+          <div className={isDark ? 'flex justify-between items-center gap-3 text-slate-300' : 'flex justify-between items-center gap-3 text-slate-600'}>
             <span>{getObjectiveShortName(yAxisKey)} (Y):</span>
-            <span className="font-mono font-semibold text-slate-900">
+            <span className={isDark ? 'font-mono font-semibold text-cyan-200' : 'font-mono font-semibold text-slate-900'}>
               {formatObjectiveValue(data.yVal, yAxisKey)}
             </span>
           </div>
 
           {/* If Profile C, show the other 2 objectives as context */}
           {effectiveProfileId === 'profile_c_combined' && (
-            <div className="pt-1 border-t border-slate-100 text-[10px] text-slate-500 space-y-0.5">
+            <div
+              className={
+                isDark
+                  ? 'pt-1 border-t border-slate-800 text-[10px] text-slate-400 space-y-0.5'
+                  : 'pt-1 border-t border-slate-100 text-[10px] text-slate-500 space-y-0.5'
+              }
+            >
               <span className="text-slate-400 block font-medium">Other 4D Objectives:</span>
               {ALL_SELECTABLE_OBJECTIVE_KEYS.filter((k) => k !== xAxisKey && k !== yAxisKey).map((otherKey) => (
-                <div key={otherKey} className="flex justify-between items-center">
+                <div key={otherKey} className="flex justify-between items-center gap-2">
                   <span>{getObjectiveShortName(otherKey)}:</span>
-                  <span className="font-mono text-slate-700">
+                  <span className={isDark ? 'font-mono text-slate-200' : 'font-mono text-slate-700'}>
                     {formatObjectiveValue(data.rawObjectives?.[otherKey], otherKey)}
                   </span>
                 </div>
@@ -311,20 +358,26 @@ const DynamicScatterTooltip: React.FC<CustomTooltipProps> = ({
             </div>
           )}
 
-          <div className="flex justify-between items-center text-slate-600 pt-0.5 border-t border-slate-100">
+          <div
+            className={
+              isDark
+                ? 'flex justify-between items-center text-slate-300 pt-0.5 border-t border-slate-800'
+                : 'flex justify-between items-center text-slate-600 pt-0.5 border-t border-slate-100'
+            }
+          >
             <span>Sequence Length:</span>
-            <span className="font-mono text-slate-700">{data.sequenceLength} aa</span>
+            <span className={isDark ? 'font-mono text-slate-200' : 'font-mono text-slate-700'}>{data.sequenceLength} aa</span>
           </div>
 
           {data.isDuplicate && (
-            <div className="flex justify-between items-center text-indigo-700 font-medium">
+            <div className={isDark ? 'flex justify-between items-center text-cyan-300 font-medium' : 'flex justify-between items-center text-indigo-700 font-medium'}>
               <span>Sampled Occurrences:</span>
               <span className="font-mono">{data.occurrenceCount}x</span>
             </div>
           )}
 
           {data.sourceModels.length > 0 && (
-            <div className="pt-0.5 text-[10px] text-slate-500">
+            <div className={isDark ? 'pt-0.5 text-[10px] text-slate-400' : 'pt-0.5 text-[10px] text-slate-500'}>
               <span>Generators: {data.sourceModels.join(', ')}</span>
             </div>
           )}
@@ -335,7 +388,12 @@ const DynamicScatterTooltip: React.FC<CustomTooltipProps> = ({
   return null;
 };
 
-export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates, profileId }) => {
+export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({
+  candidates,
+  profileId,
+  surface = 'light',
+}) => {
+  const isDark = surface === 'dark';
   const effectiveProfileId = profileId ?? getDefaultProfileId();
   const profile = getProfileById(effectiveProfileId);
   const defaultAxes = getDefaultAxesForProfile(effectiveProfileId);
@@ -434,12 +492,18 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
 
   if (!profile) {
     return (
-      <Card className="border-amber-300 bg-amber-50/90 text-amber-950 shadow-xs mb-6 p-4">
-        <div className="flex items-center gap-2 font-semibold text-amber-900 text-sm">
-          <AlertCircle className="h-4 w-4 text-amber-600" />
+      <Card
+        className={
+          isDark
+            ? 'border-amber-500/40 bg-amber-950/25 text-amber-100 shadow-lg mb-6 p-4'
+            : 'border-amber-300 bg-amber-50/90 text-amber-950 shadow-xs mb-6 p-4'
+        }
+      >
+        <div className={isDark ? 'flex items-center gap-2 font-semibold text-amber-200 text-sm' : 'flex items-center gap-2 font-semibold text-amber-900 text-sm'}>
+          <AlertCircle className={isDark ? 'h-4 w-4 text-amber-400' : 'h-4 w-4 text-amber-600'} aria-hidden="true" />
           Invalid Ranking Profile
         </div>
-        <p className="text-xs text-amber-800 mt-1">
+        <p className={isDark ? 'text-xs text-amber-100/85 mt-1' : 'text-xs text-amber-800 mt-1'}>
           The ranking profile "{effectiveProfileId}" is not recognized in the profile registry. Unable to determine scatter plot axes.
         </p>
       </Card>
@@ -448,56 +512,102 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
 
   const unplottableCount = eligibleCandidates.length - plottablePoints.length;
 
+  const axisSelectorsBlock =
+    effectiveProfileId === 'profile_c_combined' ? (
+      <div
+        className={
+          isDark
+            ? 'flex flex-wrap items-center gap-2.5 bg-[#040914] px-2.5 py-1.5 rounded-lg border border-slate-800'
+            : 'flex flex-wrap items-center gap-2.5 bg-white px-2.5 py-1.5 rounded-md border border-slate-200 shadow-2xs'
+        }
+      >
+        <div className="flex items-center gap-1.5 text-xs">
+          <label
+            htmlFor="scatter-x-axis-select"
+            className={isDark ? 'font-medium text-slate-300 text-[11px] whitespace-nowrap' : 'font-medium text-slate-500 text-[11px] whitespace-nowrap'}
+          >
+            X-Axis:
+          </label>
+          <select
+            id="scatter-x-axis-select"
+            aria-label="Select X-Axis projection objective"
+            value={activeXKey}
+            onChange={(e) => handleXAxisChange(e.target.value)}
+            className={
+              isDark
+                ? 'h-8 px-2.5 py-0 text-xs font-medium rounded-md border border-slate-700 bg-[#070e1d] text-slate-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400'
+                : 'h-8 px-2.5 py-0 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-800 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500'
+            }
+            title="Select X-Axis projection objective"
+          >
+            {ALL_SELECTABLE_OBJECTIVE_KEYS.map((key) => (
+              <option key={key} value={key} disabled={key === activeYKey}>
+                {getObjectiveShortName(key)} {key === activeYKey ? '(on Y)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-xs">
+          <label
+            htmlFor="scatter-y-axis-select"
+            className={isDark ? 'font-medium text-slate-300 text-[11px] whitespace-nowrap' : 'font-medium text-slate-500 text-[11px] whitespace-nowrap'}
+          >
+            Y-Axis:
+          </label>
+          <select
+            id="scatter-y-axis-select"
+            aria-label="Select Y-Axis projection objective"
+            value={activeYKey}
+            onChange={(e) => handleYAxisChange(e.target.value)}
+            className={
+              isDark
+                ? 'h-8 px-2.5 py-0 text-xs font-medium rounded-md border border-slate-700 bg-[#070e1d] text-slate-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400'
+                : 'h-8 px-2.5 py-0 text-xs font-medium rounded-md border border-slate-200 bg-white text-slate-800 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500'
+            }
+            title="Select Y-Axis projection objective"
+          >
+            {ALL_SELECTABLE_OBJECTIVE_KEYS.map((key) => (
+              <option key={key} value={key} disabled={key === activeXKey}>
+                {getObjectiveShortName(key)} {key === activeXKey ? '(on X)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+    ) : null;
+
   if (plottablePoints.length === 0) {
     return (
-      <Card className="border-slate-200 shadow-xs mb-6">
-        <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50">
+      <Card
+        className={
+          isDark
+            ? 'border-slate-800/90 bg-[#0b1426] text-slate-100 shadow-lg mb-6'
+            : 'border-slate-200 shadow-xs mb-6'
+        }
+      >
+        <CardHeader
+          className={
+            isDark
+              ? 'pb-3 border-b border-slate-800 bg-[#070e1d]'
+              : 'pb-3 border-b border-slate-100 bg-slate-50/50'
+          }
+        >
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <CardTitle className="text-sm font-semibold text-slate-800 flex items-center gap-2">
-                <TrendingUp className="h-4 w-4 text-slate-400" />
+              <CardTitle className={isDark ? 'text-sm font-semibold text-white flex items-center gap-2' : 'text-sm font-semibold text-slate-800 flex items-center gap-2'}>
+                <TrendingUp className={isDark ? 'h-4 w-4 text-slate-400' : 'h-4 w-4 text-slate-400'} aria-hidden="true" />
                 Pareto Objective Space Visualization
               </CardTitle>
-              <CardDescription className="text-xs text-slate-500 mt-0.5">
+              <CardDescription className={isDark ? 'text-xs text-slate-400 mt-0.5' : 'text-xs text-slate-500 mt-0.5'}>
                 {profile.name} objective trade-off space ({getObjectiveShortName(activeXKey)} vs {getObjectiveShortName(activeYKey)}).
               </CardDescription>
             </div>
-            {effectiveProfileId === 'profile_c_combined' && (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                  <span className="font-medium text-slate-500">X-Axis:</span>
-                  <select
-                    value={activeXKey}
-                    onChange={(e) => handleXAxisChange(e.target.value)}
-                    className="h-7 px-2 py-0 text-xs font-medium rounded border border-slate-200 bg-white text-slate-800 shadow-xs focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
-                  >
-                    {ALL_SELECTABLE_OBJECTIVE_KEYS.map((key) => (
-                      <option key={key} value={key} disabled={key === activeYKey}>
-                        {getObjectiveShortName(key)} {key === activeYKey ? '(in use on Y)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                  <span className="font-medium text-slate-500">Y-Axis:</span>
-                  <select
-                    value={activeYKey}
-                    onChange={(e) => handleYAxisChange(e.target.value)}
-                    className="h-7 px-2 py-0 text-xs font-medium rounded border border-slate-200 bg-white text-slate-800 shadow-xs focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
-                  >
-                    {ALL_SELECTABLE_OBJECTIVE_KEYS.map((key) => (
-                      <option key={key} value={key} disabled={key === activeXKey}>
-                        {getObjectiveShortName(key)} {key === activeXKey ? '(in use on X)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
+            {axisSelectorsBlock}
           </div>
         </CardHeader>
-        <CardContent className="py-12 text-center text-slate-400 text-xs">
-          <Layers className="h-8 w-8 mx-auto text-slate-300 mb-2" />
+        <CardContent className={isDark ? 'py-12 text-center text-slate-400 text-xs' : 'py-12 text-center text-slate-400 text-xs'}>
+          <Layers className={isDark ? 'h-8 w-8 mx-auto text-slate-600 mb-2' : 'h-8 w-8 mx-auto text-slate-300 mb-2'} aria-hidden="true" />
           No eligible candidates with complete valid numerical predictions for both selected axes ({getObjectiveShortName(activeXKey)} and {getObjectiveShortName(activeYKey)}) to plot.
         </CardContent>
       </Card>
@@ -505,65 +615,59 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
   }
 
   return (
-    <Card className="border-slate-200 shadow-xs mb-6">
-      <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <Card
+      className={
+        isDark
+          ? 'border-slate-800/90 bg-[#0b1426] text-slate-100 shadow-lg mb-6'
+          : 'border-slate-200 shadow-xs mb-6'
+      }
+    >
+      <CardHeader
+        className={
+          isDark
+            ? 'pb-3 border-b border-slate-800 bg-[#070e1d]'
+            : 'pb-3 border-b border-slate-100 bg-slate-50/50'
+        }
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
-            <CardTitle className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-indigo-600" />
+            <CardTitle className={isDark ? 'text-sm font-semibold text-white flex items-center gap-2' : 'text-sm font-semibold text-slate-900 flex items-center gap-2'}>
+              <TrendingUp className={isDark ? 'h-4 w-4 text-cyan-400' : 'h-4 w-4 text-indigo-600'} aria-hidden="true" />
               Pareto Objective Space Scatter Plot
             </CardTitle>
-            <CardDescription className="text-xs text-slate-500 mt-0.5">
-              {profile.name} trade-off space ({getObjectiveShortName(activeXKey)} vs {getObjectiveShortName(activeYKey)}). Top-right region represents optimal trade-offs (both axes maximized).
+            <CardDescription className={isDark ? 'text-xs text-slate-400 mt-0.5' : 'text-xs text-slate-500 mt-0.5'}>
+              {profile.name} trade-off space ({getObjectiveShortName(activeXKey)} vs {getObjectiveShortName(activeYKey)}). Optimal frontier position depends on each axis optimization direction.
             </CardDescription>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5">
             {/* Axis Selectors for Profile C (Combined Four-Objective) */}
-            {effectiveProfileId === 'profile_c_combined' && (
-              <div className="flex flex-wrap items-center gap-2 bg-white px-2 py-1 rounded border border-slate-200 shadow-2xs">
-                <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                  <span className="font-medium text-slate-500 text-[11px]">X:</span>
-                  <select
-                    value={activeXKey}
-                    onChange={(e) => handleXAxisChange(e.target.value)}
-                    className="h-6 px-1.5 py-0 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
-                    title="Select X-Axis projection objective"
-                  >
-                    {ALL_SELECTABLE_OBJECTIVE_KEYS.map((key) => (
-                      <option key={key} value={key} disabled={key === activeYKey}>
-                        {getObjectiveShortName(key)} {key === activeYKey ? '(on Y)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                  <span className="font-medium text-slate-500 text-[11px]">Y:</span>
-                  <select
-                    value={activeYKey}
-                    onChange={(e) => handleYAxisChange(e.target.value)}
-                    className="h-6 px-1.5 py-0 text-[11px] font-medium rounded border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
-                    title="Select Y-Axis projection objective"
-                  >
-                    {ALL_SELECTABLE_OBJECTIVE_KEYS.map((key) => (
-                      <option key={key} value={key} disabled={key === activeXKey}>
-                        {getObjectiveShortName(key)} {key === activeXKey ? '(on X)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
+            {axisSelectorsBlock}
 
             {/* Plotted Points Counter Badge */}
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-[11px] text-slate-500 font-medium">Plotted Points:</span>
-              <Badge variant="navy" className="text-[10px] font-mono">
+              <span className={isDark ? 'text-[11px] text-slate-400 font-medium whitespace-nowrap' : 'text-[11px] text-slate-500 font-medium whitespace-nowrap'}>
+                Plotted Points:
+              </span>
+              <Badge
+                variant="navy"
+                className={
+                  isDark
+                    ? 'text-[10px] font-mono border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 whitespace-nowrap'
+                    : 'text-[10px] font-mono whitespace-nowrap'
+                }
+              >
                 {plottablePoints.length} of {eligibleCandidates.length} Eligible Candidates
               </Badge>
               {unplottableCount > 0 && (
-                <Badge variant="outline" className="text-[10px] text-amber-700 border-amber-300 bg-amber-50 font-mono">
+                <Badge
+                  variant="outline"
+                  className={
+                    isDark
+                      ? 'text-[10px] text-amber-200 border-amber-500/40 bg-amber-500/15 font-mono'
+                      : 'text-[10px] text-amber-700 border-amber-300 bg-amber-50 font-mono'
+                  }
+                >
                   {unplottableCount} excluded (missing selected axis metrics)
                 </Badge>
               )}
@@ -575,27 +679,40 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
       <CardContent className="pt-4">
         {/* Profile C 2D Projection Notice */}
         {effectiveProfileId === 'profile_c_combined' && (
-          <div className="mb-3 p-2.5 rounded-md bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900 leading-relaxed">
-            <strong>2D Projection Notice:</strong> This chart displays a two-dimensional projection of a four-objective Pareto space. Candidates on Front 1 are non-dominated across all four objectives, but may appear visually dominated in this two-dimensional projection because trade-offs in the other objectives are not displayed.
+          <div
+            className={
+              isDark
+                ? 'mb-3 p-3 rounded-lg bg-amber-950/25 border border-amber-500/35 text-[11px] text-amber-100 leading-relaxed'
+                : 'mb-3 p-2.5 rounded-md bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900 leading-relaxed'
+            }
+          >
+            <strong className={isDark ? 'text-amber-200' : ''}>2D Projection Notice:</strong> This chart displays a two-dimensional projection of a four-objective Pareto space. Candidates on Front 1 are non-dominated across all four objectives, but may appear visually dominated in this two-dimensional projection because trade-offs in the other objectives are not displayed.
           </div>
         )}
 
-        <div className="w-full h-80 sm:h-96">
+        <div
+          className={
+            isDark
+              ? 'w-full h-80 sm:h-96 rounded-lg border border-slate-800/80 bg-[#040914] p-2'
+              : 'w-full h-80 sm:h-96'
+          }
+        >
           <ResponsiveContainer width="100%" height="100%">
-            <ScatterChart margin={{ top: 20, right: 30, bottom: 25, left: 20 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <ScatterChart margin={{ top: 20, right: 24, bottom: 32, left: 32 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#1e293b' : '#e2e8f0'} />
               <XAxis
                 type="number"
                 dataKey="xVal"
                 name={getObjectiveShortName(activeXKey)}
                 domain={xDomain}
-                tick={{ fontSize: 11, fill: '#64748b' }}
+                stroke={isDark ? '#334155' : '#94a3b8'}
+                tick={{ fontSize: 11, fill: isDark ? '#94a3b8' : '#64748b' }}
                 label={{
                   value: getObjectiveAxisLabel(activeXKey, 'x'),
                   position: 'bottom',
-                  offset: 10,
+                  offset: 12,
                   fontSize: 11,
-                  fill: '#334155',
+                  fill: isDark ? '#cbd5e1' : '#334155',
                   fontWeight: 500,
                 }}
               />
@@ -604,32 +721,39 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
                 dataKey="yVal"
                 name={getObjectiveShortName(activeYKey)}
                 domain={yDomain}
-                tick={{ fontSize: 11, fill: '#64748b' }}
+                stroke={isDark ? '#334155' : '#94a3b8'}
+                tick={{ fontSize: 11, fill: isDark ? '#94a3b8' : '#64748b' }}
                 label={{
                   value: getObjectiveAxisLabel(activeYKey, 'y'),
                   angle: -90,
                   position: 'left',
-                  offset: 5,
+                  offset: 14,
+                  style: { textAnchor: 'middle' },
                   fontSize: 11,
-                  fill: '#334155',
+                  fill: isDark ? '#cbd5e1' : '#334155',
                   fontWeight: 500,
                 }}
               />
-              <ZAxis range={[60, 60]} />
+              <ZAxis range={[64, 64]} />
               <Tooltip
                 content={
                   <DynamicScatterTooltip
                     xAxisKey={activeXKey}
                     yAxisKey={activeYKey}
                     effectiveProfileId={effectiveProfileId}
+                    isDark={isDark}
                   />
                 }
-                cursor={{ strokeDasharray: '3 3' }}
+                cursor={{ strokeDasharray: '3 3', stroke: isDark ? '#475569' : '#94a3b8' }}
               />
               <Legend
                 verticalAlign="top"
                 align="right"
-                wrapperStyle={{ paddingBottom: 10, fontSize: 11 }}
+                wrapperStyle={{
+                  paddingBottom: 10,
+                  fontSize: 11,
+                  color: isDark ? '#cbd5e1' : '#334155',
+                }}
               />
 
               {frontGroups.map(({ rank, items }) => (
@@ -637,8 +761,8 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
                   key={rank}
                   name={rank === 1 ? 'Front 1 (Pareto Optimal)' : `Front ${rank}`}
                   data={items}
-                  fill={getFrontColor(rank)}
-                  fillOpacity={0.8}
+                  fill={getFrontColor(rank, surface)}
+                  fillOpacity={isDark ? 0.9 : 0.8}
                   shape={getFrontShape(rank)}
                 />
               ))}
@@ -647,11 +771,17 @@ export const ParetoScatterPlot: React.FC<ParetoScatterPlotProps> = ({ candidates
         </div>
 
         {/* Informational Guidance */}
-        <div className="mt-2 p-2.5 rounded-md bg-slate-50 border border-slate-200/80 flex items-start gap-2 text-[11px] text-slate-600">
+        <div
+          className={
+            isDark
+              ? 'mt-3 p-3 rounded-lg bg-[#070e1d] border border-slate-800 flex items-start gap-2 text-[11px] text-slate-300'
+              : 'mt-2 p-2.5 rounded-md bg-slate-50 border border-slate-200/80 flex items-start gap-2 text-[11px] text-slate-600'
+          }
+        >
           <div className="leading-relaxed">
-            <strong>Pareto Front Interpretation:</strong> Front 1 (green circles) represents the non-dominated Pareto frontier:
+            <strong className={isDark ? 'text-white' : ''}>Pareto Front Interpretation:</strong> Front 1 (emerald circles) represents the non-dominated Pareto frontier:
             no candidate on Front 1 can be improved in one objective without sacrificing another.
-            Points represent unique coalesced sequences; duplicate occurrences are aggregated into single coordinates. Semi-transparent circles indicate overlapping candidate coordinates. Values are computational predictions derived via in silico models.
+            Points represent unique coalesced sequences; duplicate occurrences are aggregated into single coordinates. Semi-transparent markers indicate overlapping candidate coordinates. Values are computational predictions derived via in silico models.
           </div>
         </div>
       </CardContent>

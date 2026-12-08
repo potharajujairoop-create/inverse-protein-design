@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   FlaskConical,
   Layers,
+  AlertCircle,
 } from 'lucide-react';
 import type { RankingCandidateOutput } from '@/types/ranking';
 import {
@@ -17,6 +18,7 @@ import {
   getObjectivesForProfile,
   getProfileById,
 } from '@/config/rankingProfiles';
+import { useCopyFeedback } from '@/features/candidates/useCopyFeedback';
 
 interface IneligibleCandidatesCardProps {
   candidates: RankingCandidateOutput[];
@@ -51,7 +53,7 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
 }) => {
   const [isSectionOpen, setIsSectionOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copyText, getStatus } = useCopyFeedback(2000);
 
   const effectiveProfileId = useMemo(() => {
     return profileId && getProfileById(profileId) ? profileId : getDefaultProfileId();
@@ -75,12 +77,6 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
     return candidates.filter((c) => c.eligibility_status === 'ineligible');
   }, [candidates]);
 
-  const handleCopy = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
-  };
-
   const toggleExpand = (id: string) => {
     setExpandedId((prev) => (prev === id ? null : id));
   };
@@ -90,60 +86,67 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
   }
 
   return (
-    <Card className="border-red-200/80 shadow-xs mb-6 overflow-hidden">
-      <CardHeader
-        className="pb-3 border-b border-red-100 bg-red-50/40 cursor-pointer select-none"
-        onClick={() => setIsSectionOpen((prev) => !prev)}
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1.5 rounded-md bg-red-100 text-red-700">
-              <ShieldAlert className="h-4 w-4" />
+    <Card className="border-rose-500/35 bg-[#0b1426] text-slate-100 shadow-lg mb-6 overflow-hidden">
+      <CardHeader className="p-0 border-b border-rose-500/25 bg-rose-950/20">
+        <button
+          type="button"
+          aria-expanded={isSectionOpen}
+          aria-controls="ineligible-candidates-panel"
+          onClick={() => setIsSectionOpen((prev) => !prev)}
+          className="w-full text-left px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 hover:bg-rose-950/35 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="p-1.5 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 shrink-0 mt-0.5">
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
             </div>
-            <div>
-              <CardTitle className="text-sm font-semibold text-red-950 flex items-center gap-2">
-                Ineligible & Quarantined Candidates ({ineligibleCandidates.length})
-                <Badge variant="destructive" className="text-[10px] font-mono">
+            <div className="min-w-0">
+              <CardTitle className="text-sm font-semibold text-rose-100 flex flex-wrap items-center gap-2">
+                <span>Ineligible &amp; Quarantined Candidates ({ineligibleCandidates.length})</span>
+                <Badge
+                  variant="destructive"
+                  className="text-[10px] font-mono border border-rose-500/40 bg-rose-500/20 text-rose-200 whitespace-nowrap shrink-0"
+                >
                   EXCLUDED FROM PARETO FRONTS
                 </Badge>
               </CardTitle>
-              <CardDescription className="text-xs text-red-800/80 mt-0.5">
+              <CardDescription className="text-xs text-rose-200/80 mt-0.5 leading-relaxed">
                 {cardDescription}
               </CardDescription>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-[11px] text-red-700 font-medium">
+          <div className="flex items-center gap-2 text-xs shrink-0 self-start sm:self-center">
+            <span className="text-[11px] text-rose-200 font-medium">
               {isSectionOpen ? 'Collapse Table' : 'Expand Table'}
             </span>
             {isSectionOpen ? (
-              <ChevronDown className="h-4 w-4 text-red-700" />
+              <ChevronDown className="h-4 w-4 text-rose-300" aria-hidden="true" />
             ) : (
-              <ChevronRight className="h-4 w-4 text-red-700" />
+              <ChevronRight className="h-4 w-4 text-rose-300" aria-hidden="true" />
             )}
           </div>
-        </div>
+        </button>
       </CardHeader>
 
       {isSectionOpen && (
-        <CardContent className="p-0">
+        <CardContent id="ineligible-candidates-panel" className="p-0">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/75 text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
-                  <th className="py-2.5 px-3 w-8"></th>
-                  <th className="py-2.5 px-3">Candidate ID</th>
-                  <th className="py-2.5 px-3">Exclusion Reason</th>
-                  <th className="py-2.5 px-3">Missing Objectives</th>
-                  <th className="py-2.5 px-3">Partial Scores</th>
-                  <th className="py-2.5 px-3">Mock Status</th>
-                  <th className="py-2.5 px-3">Occurrences</th>
-                  <th className="py-2.5 px-3">Generators</th>
+                <tr className="border-b border-slate-800 bg-[#070e1d] text-[10px] font-semibold text-slate-300 uppercase tracking-wider">
+                  <th className="py-2.5 px-2.5 w-8"><span className="sr-only">Expand row</span></th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Candidate ID</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Exclusion Reason</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Missing Objectives</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Partial Scores</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Mock Status</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Occurrences</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Generators</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800/80">
                 {ineligibleCandidates.map((candidate) => {
                   const isExpanded = expandedId === candidate.candidate_id;
+                  const idCopyStatus = getStatus(candidate.candidate_id);
 
                   // Extract all present numerical partial scores for the active profile
                   const presentScores: Array<{ key: string; label: string; formatted: string }> = [];
@@ -157,23 +160,25 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
 
                   return (
                     <React.Fragment key={candidate.candidate_id}>
-                      <tr className="hover:bg-red-50/20 transition-colors">
-                        <td className="py-2 px-3 text-center">
+                      <tr className="hover:bg-rose-950/20 transition-colors">
+                        <td className="py-2 px-2.5 text-center">
                           <button
                             type="button"
+                            aria-expanded={isExpanded}
+                            aria-label={`Toggle exclusion details for ${candidate.candidate_id}`}
                             onClick={() => toggleExpand(candidate.candidate_id)}
-                            className="text-slate-400 hover:text-slate-700 p-0.5 rounded"
+                            className="text-slate-400 hover:text-rose-200 p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                             title="Toggle details"
                           >
                             {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5" />
+                              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                             ) : (
-                              <ChevronRight className="h-3.5 w-3.5" />
+                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
                           </button>
                         </td>
 
-                        <td className="py-2 px-3 font-mono font-medium text-slate-900 whitespace-nowrap">
+                        <td className="py-2 px-3 font-mono font-medium text-white whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
                             <span title={candidate.candidate_id}>
                               {candidate.candidate_id.length > 22
@@ -182,14 +187,17 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
                             </span>
                             <button
                               type="button"
-                              onClick={() => handleCopy(candidate.candidate_id, candidate.candidate_id)}
-                              className="text-slate-400 hover:text-slate-600"
+                              onClick={() => copyText(candidate.candidate_id, candidate.candidate_id)}
+                              aria-label={`Copy candidate ID ${candidate.candidate_id}`}
+                              className="text-slate-400 hover:text-cyan-200 rounded p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                               title="Copy Candidate ID"
                             >
-                              {copiedId === candidate.candidate_id ? (
-                                <Check className="h-3 w-3 text-emerald-600" />
+                              {idCopyStatus === 'copied' ? (
+                                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                              ) : idCopyStatus === 'error' ? (
+                                <AlertCircle className="h-3 w-3 text-rose-400" aria-hidden="true" />
                               ) : (
-                                <Copy className="h-3 w-3" />
+                                <Copy className="h-3 w-3" aria-hidden="true" />
                               )}
                             </button>
                           </div>
@@ -197,7 +205,7 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
 
                         <td className="py-2 px-3 max-w-[280px]">
                           <span
-                            className="font-mono text-[11px] text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200 truncate block"
+                            className="font-mono text-[11px] text-rose-200 bg-rose-950/40 px-2 py-0.5 rounded border border-rose-500/35 truncate block"
                             title={candidate.exclusion_reason ?? 'Unspecified'}
                           >
                             {candidate.exclusion_reason ?? 'Ineligible'}
@@ -211,24 +219,24 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
                                 <Badge
                                   key={obj}
                                   variant="destructive"
-                                  className="text-[10px] px-1.5 py-0 font-mono"
+                                  className="text-[10px] px-1.5 py-0 font-mono border border-rose-500/40 bg-rose-500/20 text-rose-200"
                                 >
                                   {obj}
                                 </Badge>
                               ))}
                             </div>
                           ) : (
-                            <span className="text-slate-400 text-[11px]">—</span>
+                            <span className="text-slate-500 text-[11px]">—</span>
                           )}
                         </td>
 
-                        <td className="py-2 px-3 text-slate-600 font-mono text-[11px]">
+                        <td className="py-2 px-3 text-slate-200 font-mono text-[11px]">
                           {presentScores.length > 0 ? (
                             <div className="flex flex-wrap gap-1">
                               {presentScores.map((ps) => (
                                 <span
                                   key={ps.key}
-                                  className="bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 text-slate-800 whitespace-nowrap"
+                                  className="bg-[#040914] px-1.5 py-0.5 rounded border border-slate-800 text-slate-200 whitespace-nowrap"
                                   title={`${ps.label}: ${ps.formatted}`}
                                 >
                                   {ps.formatted}
@@ -236,26 +244,29 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
                               ))}
                             </div>
                           ) : (
-                            <span className="text-slate-400">None</span>
+                            <span className="text-slate-500">None</span>
                           )}
                         </td>
 
                         <td className="py-2 px-3 whitespace-nowrap">
                           {candidate.is_mock === true ? (
-                            <Badge variant="warning" className="text-[10px] gap-1">
-                              <FlaskConical className="h-3 w-3" />
+                            <Badge
+                              variant="warning"
+                              className="text-[10px] gap-1 border border-amber-500/40 bg-amber-500/15 text-amber-200"
+                            >
+                              <FlaskConical className="h-3 w-3" aria-hidden="true" />
                               Mock
                             </Badge>
                           ) : candidate.is_mock === false ? (
-                            <span className="text-[11px] text-slate-500">Pipeline</span>
+                            <span className="text-[11px] text-slate-300">Pipeline</span>
                           ) : (
-                            <Badge variant="outline" className="text-[10px] text-slate-500 border-slate-200 font-normal">
+                            <Badge variant="outline" className="text-[10px] text-slate-300 border-slate-700 bg-slate-900 font-normal">
                               Unknown
                             </Badge>
                           )}
                         </td>
 
-                        <td className="py-2 px-3 text-slate-600 font-mono whitespace-nowrap">
+                        <td className="py-2 px-3 text-slate-300 font-mono whitespace-nowrap">
                           {candidate.occurrence_count}x
                         </td>
 
@@ -265,7 +276,7 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
                               <Badge
                                 key={model}
                                 variant="outline"
-                                className="text-[10px] px-1.5 py-0 border-slate-200 text-slate-600"
+                                className="text-[10px] px-1.5 py-0 border-slate-700 bg-[#040914] text-slate-200"
                               >
                                 {model}
                               </Badge>
@@ -276,36 +287,37 @@ export const IneligibleCandidatesCard: React.FC<IneligibleCandidatesCardProps> =
 
                       {/* Expandable Ineligible Detail Row */}
                       {isExpanded && (
-                        <tr className="bg-red-50/30 border-b border-red-100">
-                          <td colSpan={8} className="py-3 px-6 space-y-2">
+                        <tr className="bg-[#070e1d] border-b border-rose-500/20">
+                          <td colSpan={8} className="py-3.5 px-5 space-y-2">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                               <div>
-                                <div className="text-[11px] font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                                  <Dna className="h-3.5 w-3.5 text-indigo-600" />
+                                <div className="text-[11px] font-semibold text-slate-200 mb-1.5 flex items-center gap-1.5">
+                                  <Dna className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
                                   Amino Acid Sequence ({candidate.sequence_length} aa):
                                 </div>
-                                <pre className="p-2 rounded bg-white border border-slate-200 text-[11px] font-mono text-slate-800 break-all whitespace-pre-wrap select-all max-h-20 overflow-y-auto">
+                                <pre className="p-2.5 rounded-lg bg-[#040914] border border-slate-800 text-[11px] font-mono text-slate-100 break-all whitespace-pre-wrap select-all max-h-20 overflow-y-auto">
                                   {candidate.sequence}
                                 </pre>
                               </div>
 
                               <div>
-                                <div className="text-[11px] font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                                  <Layers className="h-3.5 w-3.5 text-red-600" />
-                                  Provenance & Exclusion Details:
+                                <div className="text-[11px] font-semibold text-slate-200 mb-1.5 flex items-center gap-1.5">
+                                  <Layers className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                                  Provenance &amp; Exclusion Details:
                                 </div>
-                                <div className="p-2 rounded bg-white border border-slate-200 text-[11px] text-slate-600 space-y-1">
+                                <div className="p-2.5 rounded-lg bg-[#040914] border border-slate-800 text-[11px] text-slate-300 space-y-1">
                                   <div>
-                                    <strong>Reason:</strong> {candidate.exclusion_reason ?? 'Excluded by complete-case eligibility criteria.'}
+                                    <strong className="text-slate-100">Reason:</strong>{' '}
+                                    {candidate.exclusion_reason ?? 'Excluded by complete-case eligibility criteria.'}
                                   </div>
                                   {candidate.aggregated_candidate_ids.length > 0 && (
                                     <div>
-                                      <strong>Collapsed IDs:</strong>{' '}
+                                      <strong className="text-slate-100">Collapsed IDs:</strong>{' '}
                                       {candidate.aggregated_candidate_ids.join(', ')}
                                     </div>
                                   )}
                                   <div className="text-[10px] text-slate-400">
-                                    Scientific guardrail: missing predictions cannot be imputed or ranked as zero.
+                                    Scientific guardrail: missing or unverified predictions cannot be imputed or ranked as zero.
                                   </div>
                                 </div>
                               </div>

@@ -1,24 +1,23 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import PageContainer from '@/components/layout/PageContainer';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import { StructureUploadResponse, ProcessedStructureResponse } from '@/types/api';
 import {
   StructureUploadCard,
   ChainDiscoveryCard,
   ProcessedStructureCard,
 } from '@/features/structure';
-import { Info, ArrowRight, RotateCcw } from 'lucide-react';
+import { Info, ArrowRight, RotateCcw, CheckCircle2 } from 'lucide-react';
 
 export const StructureIntakePage: React.FC = () => {
   const [uploadedStructure, setUploadedStructure] = useState<StructureUploadResponse | null>(null);
-  const [processedStructure, setProcessedStructure] = useState<ProcessedStructureResponse | null>(null);
+  const [processedStructure, setProcessedStructure] = useState<ProcessedStructureResponse | null>(
+    null
+  );
 
   const handleUploadSuccess = (response: StructureUploadResponse) => {
     setUploadedStructure(response);
-    setProcessedStructure(null); // Reset downstream preprocessing when new file is uploaded
+    setProcessedStructure(null); // Reset downstream preprocessing when a new file is uploaded
   };
 
   const handleProcessedSuccess = (response: ProcessedStructureResponse) => {
@@ -30,49 +29,115 @@ export const StructureIntakePage: React.FC = () => {
     setProcessedStructure(null);
   };
 
+  const steps = [
+    {
+      num: '01',
+      label: 'Upload PDB',
+      completed: Boolean(uploadedStructure),
+      active: !uploadedStructure,
+    },
+    {
+      num: '02',
+      label: 'Select Chain & Model',
+      completed: Boolean(processedStructure),
+      active: Boolean(uploadedStructure) && !processedStructure,
+    },
+    {
+      num: '03',
+      label: 'Validate & Proceed',
+      completed: Boolean(processedStructure),
+      active: Boolean(processedStructure),
+    },
+  ];
+
   return (
     <PageContainer
+      surface="dark"
+      className="max-w-[1600px] space-y-6"
       title="Structure Intake & Preprocessing"
-      description="Upload target protein structure in PDB format, discover chains, check backbone continuity, and evaluate inverse-folding model compatibility."
-      badge={<Badge variant="outline">Stage 01</Badge>}
+      description="Upload a target protein structure in PDB format, discover chains, check backbone continuity, and evaluate inverse-folding model compatibility."
+      badge={
+        <span className="inline-flex items-center rounded-full border border-cyan-500/35 bg-cyan-500/10 px-3 py-1 font-mono text-xs font-medium text-cyan-300">
+          Stage 01
+        </span>
+      }
       actions={
         uploadedStructure && (
-          <Button
-            variant="outline"
-            size="sm"
+          <button
+            type="button"
             onClick={handleReset}
-            className="gap-1.5 text-xs text-slate-600 hover:text-slate-900"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b1426] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#040914]"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Upload New Structure
-          </Button>
+            <RotateCcw className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+            <span>Upload New Structure</span>
+          </button>
         )
       }
     >
-      {/* Session Memory Information Callout */}
-      <Alert variant="info">
-        <Info className="h-4 w-4" />
-        <AlertTitle>Scientific Pipeline Preprocessing Specifications</AlertTitle>
-        <AlertDescription className="text-xs space-y-1">
-          <p>
-            Accepts standard PDB coordinate files (.pdb format, maximum 10 MB). The parser validates atomic
-            continuity, resolves insertion codes, extracts Cartesian backbone coordinates (N, CA, C, O), and verifies
-            compatibility with ProteinSolver, ProteinMPNN, and ESM-IF1.
-          </p>
-          <p className="text-[11px] text-slate-500 pt-0.5">
-            <strong>Session Notice:</strong> Uploaded structures and extracted coordinate caches are managed in
-            backend memory for the duration of the server session. Preprocessing prepares the target backbone for downstream sequence generation.
-          </p>
-        </AlertDescription>
-      </Alert>
+      {/* 3-Step Workflow Progress Indicator */}
+      <nav aria-label="Structure intake workflow steps" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {steps.map((step) => (
+          <div
+            key={step.num}
+            className={`flex items-center justify-between rounded-xl border px-4 py-3 text-xs transition-colors ${
+              step.completed
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                : step.active
+                ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200'
+                : 'border-slate-800/80 bg-[#070e1d]/80 text-slate-400'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  step.completed
+                    ? 'text-emerald-300'
+                    : step.active
+                    ? 'text-cyan-300'
+                    : 'text-slate-500'
+                }`}
+              >
+                STEP {step.num}
+              </span>
+              <span className="font-semibold text-white">{step.label}</span>
+            </div>
+            {step.completed ? (
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Done
+              </span>
+            ) : step.active ? (
+              <span className="font-mono text-[10px] text-cyan-300">Current</span>
+            ) : (
+              <span className="font-mono text-[10px] text-slate-500">Pending</span>
+            )}
+          </div>
+        ))}
+      </nav>
 
-      {/* 1. Upload Card */}
+      {/* Compact Dark Intake Specification Notice */}
+      <div className="flex items-start gap-3 rounded-xl border border-cyan-500/25 bg-[#070e1d]/95 p-4 text-xs text-slate-300">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
+        <div className="space-y-1 leading-relaxed">
+          <div className="font-semibold text-white">
+            Scientific Pipeline Preprocessing Specifications
+          </div>
+          <p className="text-slate-300">
+            Accepts standard PDB coordinate files (<code className="font-mono text-cyan-300">.pdb</code>, max 10 MB). The parser validates atomic continuity, resolves insertion codes, extracts Cartesian backbone coordinates (N, CA, C, O), and evaluates compatibility with ProteinSolver, ProteinMPNN, and ESM-IF1.
+          </p>
+          <p className="text-[11px] text-slate-400">
+            <strong className="text-slate-300">Storage Notice:</strong> Uploaded structures are persisted for session retrieval and preprocessing caches prepare target backbone coordinates for downstream sequence generation.
+          </p>
+        </div>
+      </div>
+
+      {/* Step 1: Upload Card */}
       <StructureUploadCard
         onUploadSuccess={handleUploadSuccess}
         currentStructure={uploadedStructure}
       />
 
-      {/* 2. Chain Discovery and Preprocessing Setup */}
+      {/* Step 2: Chain Discovery and Preprocessing Setup */}
       {uploadedStructure && (
         <ChainDiscoveryCard
           structureId={uploadedStructure.structure_id}
@@ -81,26 +146,33 @@ export const StructureIntakePage: React.FC = () => {
         />
       )}
 
-      {/* 3. Processed Structure Results */}
+      {/* Step 3: Processed Structure Verification & Downstream Transition */}
       {processedStructure && (
         <>
           <ProcessedStructureCard data={processedStructure} />
 
-          {/* Workflow Next Step Link */}
-          <div className="flex items-center justify-between p-4 rounded-lg border border-blue-200 bg-blue-50/60 mt-4">
+          {/* Workflow Next Step Link Preserving Downstream location.state.structure Contract */}
+          <div className="flex flex-col gap-4 rounded-xl border border-cyan-500/35 bg-gradient-to-r from-[#0b1426] via-[#09162d] to-[#081b2e] p-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h4 className="text-sm font-semibold text-blue-900">
+              <h3 className="text-sm font-semibold text-white">
                 Structure Preprocessed Successfully
-              </h4>
-              <p className="text-xs text-blue-700 mt-0.5">
-                Target backbone Chain {processedStructure.selected_chain} ({processedStructure.sequence_length} AA) is ready for multi-model baseline sequence generation.
+              </h3>
+              <p className="mt-1 text-xs text-slate-300">
+                Target backbone{' '}
+                <span className="font-mono font-semibold text-cyan-300">
+                  Chain {processedStructure.selected_chain}
+                </span>{' '}
+                ({processedStructure.sequence_length} AA) is ready for multi-model baseline sequence generation.
               </p>
             </div>
-            <Link to="/generation" state={{ structure: processedStructure }}>
-              <Button className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4">
-                Proceed to Sequence Generation
-                <ArrowRight className="h-4 w-4" />
-              </Button>
+
+            <Link
+              to="/generation"
+              state={{ structure: processedStructure }}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-5 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1426]"
+            >
+              <span>Proceed to Sequence Generation</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
           </div>
         </>

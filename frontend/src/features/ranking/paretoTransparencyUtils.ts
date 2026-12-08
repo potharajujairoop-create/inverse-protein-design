@@ -92,21 +92,31 @@ export function resolveProfileObjectivesConfig(
 
 /**
  * Maps an OptimizationDirection strictly to display symbol and styling metadata.
+ * Supports optional surface ('light' default to preserve existing consumers/tests, or 'dark').
  */
-export function getDirectionBadgeMeta(direction: OptimizationDirection): DirectionBadgeMeta {
+export function getDirectionBadgeMeta(
+  direction: OptimizationDirection,
+  surface: 'light' | 'dark' = 'light'
+): DirectionBadgeMeta {
   if (direction === 'minimize') {
     return {
       label: 'Minimize',
       symbol: '↓',
       textWithSymbol: '↓ Minimize',
-      badgeClassName: 'border-amber-300 bg-amber-50 text-amber-800',
+      badgeClassName:
+        surface === 'dark'
+          ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+          : 'border-amber-300 bg-amber-50 text-amber-800',
     };
   }
   return {
     label: 'Maximize',
     symbol: '↑',
     textWithSymbol: '↑ Maximize',
-    badgeClassName: 'border-emerald-300 bg-emerald-50 text-emerald-800',
+    badgeClassName:
+      surface === 'dark'
+        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+        : 'border-emerald-300 bg-emerald-50 text-emerald-800',
   };
 }
 

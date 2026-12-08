@@ -1,30 +1,33 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useLocation, Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import PageContainer from '@/components/layout/PageContainer';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import { CandidateRecord, BaselineGenerationResponse } from '@/types/api';
-import { CandidateExplorerCard } from '@/features/candidates';
-import { getGeneration } from '@/services/apiServices';
+import {
+  CandidateExplorerCard,
+  GenerationContextPanel,
+  RecentGenerationsPicker,
+  FocusedCandidatePanel,
+} from '@/features/candidates';
+import {
+  getGeneration,
+  getTelemetrySummary,
+  type GenerationTelemetrySummary,
+} from '@/services/apiServices';
 import {
   ListFilter,
   ArrowRight,
   ArrowLeft,
-  Copy,
-  Check,
   Sparkles,
   FlaskConical,
   AlertTriangle,
   RotateCcw,
-  Dna,
   Database,
   Loader2,
   AlertCircle,
   TrendingUp,
-  Eye,
+  Info,
+  RefreshCw,
 } from 'lucide-react';
 
 interface CandidatesNavigationState {
@@ -36,9 +39,6 @@ interface CandidatesNavigationState {
 
 /**
  * Validates an individual candidate record against fields required by CandidateExplorerCard.
- * Verifies non-empty candidate_id, sequence, non-negative sequence_length, string array source_models,
- * duplicate_status, non-negative occurrence_count, identical_to_target, finite/null model_scores,
- * and valid generation_provenance entries with string model_name/generation_type and finite/null raw_score.
  */
 function isValidCandidateRecord(item: unknown): item is CandidateRecord {
   if (!item || typeof item !== 'object') {
@@ -47,17 +47,14 @@ function isValidCandidateRecord(item: unknown): item is CandidateRecord {
 
   const c = item as Record<string, unknown>;
 
-  // candidate_id: non-empty string
   if (typeof c.candidate_id !== 'string' || c.candidate_id.trim() === '') {
     return false;
   }
 
-  // sequence: string
   if (typeof c.sequence !== 'string') {
     return false;
   }
 
-  // sequence_length: non-negative integer
   if (
     typeof c.sequence_length !== 'number' ||
     !Number.isInteger(c.sequence_length) ||
@@ -66,7 +63,6 @@ function isValidCandidateRecord(item: unknown): item is CandidateRecord {
     return false;
   }
 
-  // source_models: array of strings
   if (
     !Array.isArray(c.source_models) ||
     !c.source_models.every((m) => typeof m === 'string')
@@ -74,12 +70,10 @@ function isValidCandidateRecord(item: unknown): item is CandidateRecord {
     return false;
   }
 
-  // duplicate_status: boolean
   if (typeof c.duplicate_status !== 'boolean') {
     return false;
   }
 
-  // occurrence_count: non-negative integer
   if (
     typeof c.occurrence_count !== 'number' ||
     !Number.isInteger(c.occurrence_count) ||
@@ -88,12 +82,10 @@ function isValidCandidateRecord(item: unknown): item is CandidateRecord {
     return false;
   }
 
-  // identical_to_target: boolean
   if (typeof c.identical_to_target !== 'boolean') {
     return false;
   }
 
-  // model_scores: non-null object whose values are either finite numbers or null
   if (
     !c.model_scores ||
     typeof c.model_scores !== 'object' ||
@@ -101,14 +93,12 @@ function isValidCandidateRecord(item: unknown): item is CandidateRecord {
   ) {
     return false;
   }
-  const scoreValues = Object.values(c.model_scores as Record<string, unknown>);
-  for (const v of scoreValues) {
+  for (const v of Object.values(c.model_scores as Record<string, unknown>)) {
     if (v !== null && (typeof v !== 'number' || !Number.isFinite(v))) {
       return false;
     }
   }
 
-  // generation_provenance: array of non-null objects with model_name, generation_type, raw_score
   if (!Array.isArray(c.generation_provenance)) {
     return false;
   }
@@ -117,10 +107,7 @@ function isValidCandidateRecord(item: unknown): item is CandidateRecord {
       return false;
     }
     const p = prov as Record<string, unknown>;
-    if (typeof p.model_name !== 'string') {
-      return false;
-    }
-    if (typeof p.generation_type !== 'string') {
+    if (typeof p.model_name !== 'string' || typeof p.generation_type !== 'string') {
       return false;
     }
     if (p.raw_score !== null && (typeof p.raw_score !== 'number' || !Number.isFinite(p.raw_score))) {
@@ -133,8 +120,6 @@ function isValidCandidateRecord(item: unknown): item is CandidateRecord {
 
 /**
  * Runtime validation of untrusted location.state input.
- * Ensures state is an object, structureId and targetSequence are valid strings,
- * and candidates is an array of fully validated CandidateRecord objects.
  */
 function parseNavigationState(state: unknown): {
   status: 'valid' | 'zero_candidates' | 'invalid';
@@ -155,7 +140,6 @@ function parseNavigationState(state: unknown): {
     return { status: 'invalid' };
   }
 
-  // Validate candidate elements have all required fields used by explorer
   for (const item of s.candidates) {
     if (!isValidCandidateRecord(item)) {
       return { status: 'invalid' };
@@ -190,15 +174,80 @@ function parseNavigationState(state: unknown): {
   };
 }
 
+function validateGenerationIdInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return 'Enter a persisted Generation ID to load candidates.';
+  }
+  if (/\s/.test(trimmed)) {
+    return 'Generation ID must not contain whitespace characters.';
+  }
+  return null;
+}
+
+interface ManualRestorationFormProps {
+  inputId: string;
+  labelText: string;
+  value: string;
+  validationError: string | null;
+  submitLabel: string;
+  onChange: (value: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+}
+
+const ManualRestorationForm: React.FC<ManualRestorationFormProps> = ({
+  inputId,
+  labelText,
+  value,
+  validationError,
+  submitLabel,
+  onChange,
+  onSubmit,
+}) => (
+  <form onSubmit={onSubmit} noValidate className="space-y-2.5 text-left">
+    <label htmlFor={inputId} className="block text-xs font-semibold text-slate-200">
+      {labelText}
+    </label>
+    <div className="flex flex-col gap-2 sm:flex-row">
+      <input
+        id={inputId}
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Enter generation ID (e.g. gen_...)"
+        aria-invalid={Boolean(validationError)}
+        aria-describedby={`${inputId}-help${validationError ? ` ${inputId}-error` : ''}`}
+        className={`min-h-[38px] flex-1 rounded-lg border bg-[#040914] px-3 py-2 font-mono text-xs text-white placeholder-slate-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+          validationError ? 'border-red-500/70' : 'border-slate-700/80'
+        }`}
+      />
+      <button
+        type="submit"
+        className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1426]"
+      >
+        <Database className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{submitLabel}</span>
+      </button>
+    </div>
+    {validationError ? (
+      <p id={`${inputId}-error`} role="alert" className="text-[11px] text-red-300">
+        {validationError}
+      </p>
+    ) : (
+      <p id={`${inputId}-help`} className="text-[11px] text-slate-400">
+        Restores candidate records and provenance directly from durable storage via GET /api/generation/&#123;generation_id&#125;.
+      </p>
+    )}
+  </form>
+);
+
 export const CandidatesPage: React.FC = () => {
   const location = useLocation();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [copiedTarget, setCopiedTarget] = useState<boolean>(false);
-  const [showFullTarget, setShowFullTarget] = useState<boolean>(false);
   const [manualIdInput, setManualIdInput] = useState<string>('');
+  const [manualIdError, setManualIdError] = useState<string | null>(null);
 
-  const parsed = parseNavigationState(location.state);
+  const parsed = useMemo(() => parseNavigationState(location.state), [location.state]);
   const genIdParam = searchParams.get('generation_id')?.trim();
   const candidateIdParam = searchParams.get('candidate_id')?.trim();
   const profileIdParam = searchParams.get('profile_id')?.trim();
@@ -214,12 +263,14 @@ export const CandidatesPage: React.FC = () => {
     }
   }, [parsed, searchParams, setSearchParams]);
 
-  // Query generation by ID if state is missing/invalid but genIdParam is present
+  // Query generation by ID if navigation state is missing/invalid but genIdParam is present
   const {
     data: restoredGen,
-    isLoading: isRestoring,
+    isLoading: isRestoringQuery,
+    isFetching: isFetchingGeneration,
     isError: isRestoreError,
     error: restoreError,
+    refetch: refetchGeneration,
   } = useQuery<BaselineGenerationResponse, Error>({
     queryKey: ['generation', genIdParam],
     queryFn: () => getGeneration(genIdParam!),
@@ -227,6 +278,9 @@ export const CandidatesPage: React.FC = () => {
     staleTime: 5 * 60 * 1000,
     retry: false,
   });
+
+  const isRestoring = isRestoringQuery || (isRestoreError && isFetchingGeneration);
+  const showRestoreError = isRestoreError && !isFetchingGeneration;
 
   // Effective candidate data: navigation state or restored from API
   const activeData: CandidatesNavigationState | null = useMemo(() => {
@@ -237,7 +291,7 @@ export const CandidatesPage: React.FC = () => {
       return {
         candidates: restoredGen.candidates,
         structureId: restoredGen.structure_id,
-        targetSequence: restoredGen.target_sequence,
+        targetSequence: restoredGen.target_sequence ?? '',
         generationId: restoredGen.generation_id,
       };
     }
@@ -246,9 +300,32 @@ export const CandidatesPage: React.FC = () => {
 
   const isZeroCandidates = useMemo(() => {
     if (parsed.status === 'zero_candidates') return true;
-    if (restoredGen && Array.isArray(restoredGen.candidates) && restoredGen.candidates.length === 0) return true;
+    if (restoredGen && Array.isArray(restoredGen.candidates) && restoredGen.candidates.length === 0) {
+      return true;
+    }
     return false;
   }, [parsed, restoredGen]);
+
+  const showNoSelectionState = Boolean(
+    !activeData && !isRestoring && !showRestoreError && !isZeroCandidates
+  );
+
+  // Fetch recent generation telemetry only when no cohort is currently loaded
+  const {
+    data: telemetry,
+    isLoading: isTelemetryQueryLoading,
+    isFetching: isTelemetryFetching,
+    isError: isTelemetryError,
+    refetch: refetchTelemetry,
+  } = useQuery<GenerationTelemetrySummary, Error>({
+    queryKey: ['platform-telemetry'],
+    queryFn: getTelemetrySummary,
+    enabled: showNoSelectionState,
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+
+  const isTelemetryLoading = isTelemetryQueryLoading || (isTelemetryError && isTelemetryFetching);
 
   // Focused candidate if candidateIdParam exists in loaded candidate collection
   const focusedCandidate = useMemo<CandidateRecord | null>(() => {
@@ -263,487 +340,464 @@ export const CandidatesPage: React.FC = () => {
     return `/ranking?generation_id=${encodeURIComponent(activeGenId)}&profile_id=${encodeURIComponent(profileIdParam)}`;
   }, [activeData?.generationId, genIdParam, profileIdParam]);
 
-  const handleCopyTarget = (seq: string) => {
-    navigator.clipboard.writeText(seq);
-    setCopiedTarget(true);
-    setTimeout(() => setCopiedTarget(false), 2000);
+  const rankingShortcutUrl = useMemo<string | null>(() => {
+    if (returnToRankingUrl || !activeData?.generationId) return null;
+    return `/ranking?generation_id=${encodeURIComponent(activeData.generationId)}`;
+  }, [returnToRankingUrl, activeData?.generationId]);
+
+  const handleManualInputChange = (nextVal: string) => {
+    setManualIdInput(nextVal);
+    if (manualIdError) {
+      setManualIdError(null);
+    }
   };
 
   const handleManualRestoreSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = manualIdInput.trim();
-    if (clean) {
-      setSearchParams({ generation_id: clean });
+    const validationMsg = validateGenerationIdInput(manualIdInput);
+    if (validationMsg) {
+      setManualIdError(validationMsg);
+      return;
     }
+    setManualIdError(null);
+    setSearchParams({ generation_id: manualIdInput.trim() });
   };
+
+  const handleSelectRecentGeneration = (selectedId: string) => {
+    const clean = selectedId.trim();
+    if (!clean) return;
+    setManualIdError(null);
+    setManualIdInput(clean);
+    setSearchParams({ generation_id: clean });
+  };
+
+  const matchedRestoredGen =
+    restoredGen && (!activeData?.generationId || restoredGen.generation_id === activeData.generationId)
+      ? restoredGen
+      : undefined;
 
   return (
     <PageContainer
+      surface="dark"
+      className="max-w-[1600px] space-y-6"
       title="Candidate Sequence Explorer"
-      description="Inspect deduplicated candidate collections, model provenance, sequence alignments against target, and S4PRED secondary structure."
-      badge={<Badge variant="outline">Stage 03</Badge>}
+      description="Inspect deduplicated candidate sequences, model provenance, native scores, and prepare candidate cohorts for downstream evaluation."
+      badge={
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200">
+          <ListFilter className="h-3 w-3 text-cyan-300" aria-hidden="true" />
+          <span>Cohort Explorer</span>
+        </span>
+      }
       actions={
         activeData ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 md:max-w-[440px] lg:max-w-none md:justify-end">
             {returnToRankingUrl && (
-              <Link to={returnToRankingUrl}>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="gap-1.5 text-xs text-indigo-700 border-indigo-300 hover:bg-indigo-50 font-medium"
-                  title="Return to multi-objective Pareto ranking"
-                >
-                  <TrendingUp className="h-3.5 w-3.5 text-indigo-600" />
-                  Return to Ranking
-                </Button>
+              <Link
+                to={returnToRankingUrl}
+                title="Return to multi-objective Pareto ranking"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-2 text-xs font-semibold text-indigo-200 transition-colors hover:bg-indigo-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <TrendingUp className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />
+                <span>Return to Ranking</span>
               </Link>
             )}
-            <Link to="/generation">
-              <Button variant="outline" size="sm" className="gap-1.5 text-xs text-slate-600 hover:text-slate-900">
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Sequence Generation
-              </Button>
-            </Link>
+
+            {rankingShortcutUrl && (
+              <Link
+                to={rankingShortcutUrl}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0b1426] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <TrendingUp className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                <span>Pareto Ranking</span>
+              </Link>
+            )}
+
             <Link
-              to={activeData.generationId ? `/properties?generation_id=${encodeURIComponent(activeData.generationId)}` : '/properties'}
+              to="/generation"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0b1426] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Sequence Generation</span>
+            </Link>
+
+            <Link
+              to={
+                activeData.generationId
+                  ? `/properties?generation_id=${encodeURIComponent(activeData.generationId)}`
+                  : '/properties'
+              }
               state={{
                 candidates: activeData.candidates,
                 structureId: activeData.structureId,
                 targetSequence: activeData.targetSequence,
                 generationId: activeData.generationId,
               }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#040914]"
             >
-              <Button size="sm" className="gap-1.5 text-xs bg-blue-600 hover:bg-blue-700 text-white font-medium shadow-sm">
-                <Sparkles className="h-3.5 w-3.5" />
-                Evaluate Sequences & Properties
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Button>
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Evaluate Sequences & Properties</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </Link>
           </div>
         ) : undefined
       }
     >
-      {/* Loading State during API Restoration */}
+      {/* 1. Loading State during API Restoration */}
       {isRestoring && (
-        <Card className="border-slate-200 shadow-sm p-12 text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-blue-600 mx-auto mb-3" />
-          <h3 className="text-base font-semibold text-slate-900">Restoring Generation {genIdParam}...</h3>
-          <p className="text-xs text-slate-500 mt-1">Retrieving candidate sequences from storage.</p>
-        </Card>
-      )}
-
-      {/* Error State if Restoration Fails */}
-      {isRestoreError && (
-        <div className="space-y-6">
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle>Generation Retrieval Failed</AlertTitle>
-            <AlertDescription className="text-xs mt-1 space-y-2">
-              <p>
-                Could not retrieve generation <code>{genIdParam}</code>: {restoreError?.message || 'Generation not found.'}
-              </p>
-              <p className="text-[11px] text-red-700">
-                Please verify the Generation ID or configure a new baseline sequence generation run.
-              </p>
-            </AlertDescription>
-          </Alert>
-
-          <Card className="border-slate-200 shadow-sm p-8 text-center space-y-4">
-            <div className="max-w-md mx-auto space-y-3">
-              <h4 className="text-sm font-semibold text-slate-800">Try Another Generation ID</h4>
-              <form onSubmit={handleManualRestoreSubmit} className="flex gap-2">
-                <input
-                  type="text"
-                  value={manualIdInput}
-                  onChange={(e) => setManualIdInput(e.target.value)}
-                  placeholder="e.g. gen_ca128c69481c"
-                  className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900"
-                />
-                <Button type="submit" size="sm" className="bg-blue-600 hover:bg-blue-700 text-white text-xs">
-                  <Database className="h-3.5 w-3.5 mr-1" />
-                  Load
-                </Button>
-              </form>
-              <Button
-                variant="outline"
-                onClick={() => navigate('/generation')}
-                className="gap-2 text-xs h-9 px-4 mt-2"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Return to Sequence Generation
-              </Button>
+        <section
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-slate-800/90 bg-[#0b1426]/95 p-10 text-center shadow-lg shadow-slate-950/35 sm:p-12"
+        >
+          <div className="mx-auto flex max-w-md flex-col items-center space-y-3">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full border border-cyan-500/35 bg-cyan-500/10 text-cyan-300">
+              <Loader2 className="h-6 w-6 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             </div>
-          </Card>
-        </div>
+            <h2 className="text-base font-semibold text-white">
+              Restoring Generation <code className="font-mono text-cyan-200">{genIdParam}</code>...
+            </h2>
+            <p className="text-xs text-slate-400">
+              Retrieving deduplicated candidate sequences, native scores, and provenance records from storage.
+            </p>
+          </div>
+        </section>
       )}
 
-      {/* Missing or Malformed State without URL generation ID */}
-      {!activeData && !isRestoring && !isRestoreError && !isZeroCandidates && (
+      {/* 2. Error State if API Restoration Fails */}
+      {showRestoreError && (
         <div className="space-y-6">
-          <Alert variant="warning">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertTitle>Preprocessed Candidates Required</AlertTitle>
-            <AlertDescription className="text-xs space-y-1">
-              <p>
-                The Candidate Explorer requires a collection of candidate sequences produced from a preprocessed
-                backbone structure. No valid candidate generation result was found in the current page session.
-              </p>
-            </AlertDescription>
-          </Alert>
-
-          <Card className="border-dashed border-2 bg-slate-50/50">
-            <CardContent className="flex flex-col items-center justify-center p-12 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-blue-100 text-blue-600 mb-4">
-                <FlaskConical className="h-7 w-7" />
-              </div>
-              <h3 className="text-base font-semibold text-slate-900">No Candidate Collection Loaded</h3>
-              <p className="text-xs text-slate-500 max-w-md mt-1 mb-5 leading-relaxed">
-                Please generate candidate sequences from a target structure backbone or load an existing Generation ID.
-              </p>
-              <div className="flex flex-wrap gap-2.5 justify-center mb-6">
-                <Button
-                  onClick={() => navigate('/generation')}
-                  className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                  Go to Sequence Generation
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => navigate('/structure')}
-                  className="text-xs h-9 px-4 text-slate-700"
-                >
-                  Go to Structure Intake
-                </Button>
-              </div>
-
-              {/* Restore Existing Generation Run Form */}
-              <div className="pt-4 border-t border-slate-200 text-left w-full max-w-md">
-                <div className="flex items-center gap-2 text-slate-800 mb-2">
-                  <Database className="h-4 w-4 text-indigo-600" />
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
-                    Restore Existing Generation Run
-                  </h4>
-                </div>
-                <p className="text-xs text-slate-500 mb-3">
-                  Load candidates from an existing generation by ID (e.g.{' '}
-                  <code
-                    className="font-mono text-indigo-600 cursor-pointer hover:underline"
-                    onClick={() => setManualIdInput('gen_ca128c69481c')}
-                    title="Click to insert verified generation ID"
-                  >
-                    gen_ca128c69481c
+          <div
+            role="alert"
+            className="flex flex-col gap-4 rounded-xl border border-red-500/40 bg-red-950/35 p-5 text-xs text-red-100 sm:flex-row sm:items-start sm:justify-between"
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-400" aria-hidden="true" />
+              <div className="space-y-1.5">
+                <h2 className="text-sm font-semibold text-red-200">
+                  Generation Retrieval Failed
+                </h2>
+                <p className="leading-relaxed text-red-100/90">
+                  Could not retrieve generation{' '}
+                  <code className="rounded bg-red-950/80 px-1.5 py-0.5 font-mono text-red-200">
+                    {genIdParam}
                   </code>
-                  ).
+                  : {restoreError?.message || 'Generation not found.'}
                 </p>
-                <form onSubmit={handleManualRestoreSubmit} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={manualIdInput}
-                    onChange={(e) => setManualIdInput(e.target.value)}
-                    placeholder="e.g. gen_ca128c69481c"
-                    className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs text-slate-900"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={!manualIdInput.trim()}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium"
-                  >
-                    <Database className="h-3.5 w-3.5 mr-1" />
-                    Load Generation
-                  </Button>
-                </form>
+                <p className="text-[11px] text-red-200/80">
+                  Verify that the persisted Generation ID exists (HTTP 404 indicates no saved cohort matched this identifier) or launch a new sequence generation run.
+                </p>
               </div>
-            </CardContent>
-          </Card>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => refetchGeneration()}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 self-start rounded-lg border border-red-400/40 bg-[#0b1426] px-3 py-1.5 text-xs font-medium text-red-200 transition-colors hover:bg-red-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Retry Lookup</span>
+            </button>
+          </div>
+
+          <section
+            aria-labelledby="retry-restore-heading"
+            className="rounded-xl border border-slate-800/90 bg-[#0b1426]/95 p-6 shadow-lg shadow-slate-950/35 sm:p-8"
+          >
+            <div className="mx-auto max-w-xl space-y-5">
+              <div>
+                <h3 id="retry-restore-heading" className="text-sm font-semibold text-white">
+                  Try Another Generation ID
+                </h3>
+                <p className="mt-1 text-xs text-slate-400">
+                  Enter an existing generation run identifier or return to Sequence Generation.
+                </p>
+              </div>
+
+              <ManualRestorationForm
+                inputId="manual-gen-id-error"
+                labelText="Generation ID"
+                value={manualIdInput}
+                validationError={manualIdError}
+                submitLabel="Load Generation"
+                onChange={handleManualInputChange}
+                onSubmit={handleManualRestoreSubmit}
+              />
+
+              <div className="flex flex-wrap items-center gap-3 border-t border-slate-800/80 pt-4">
+                <Link
+                  to="/generation"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#070e1d] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Return to Sequence Generation</span>
+                </Link>
+              </div>
+            </div>
+          </section>
         </div>
       )}
 
-      {/* Zero Candidates State */}
+      {/* 3. No Generation Selected / Direct Entry State */}
+      {showNoSelectionState && (
+        <section
+          aria-labelledby="no-generation-selected-heading"
+          className="rounded-xl border border-slate-800/90 bg-[#0b1426]/95 p-6 shadow-lg shadow-slate-950/35 sm:p-8 space-y-6"
+        >
+          <div className="mx-auto flex max-w-3xl flex-col items-center text-center space-y-3">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-500/35 bg-cyan-500/10 text-cyan-300">
+              <FlaskConical className="h-7 w-7" aria-hidden="true" />
+            </div>
+            <h2 id="no-generation-selected-heading" className="text-lg font-bold text-white sm:text-xl">
+              No Generation Selected
+            </h2>
+            <p className="max-w-xl text-xs leading-relaxed text-slate-300 sm:text-sm">
+              Restore an existing generation cohort by entering its Generation ID, selecting a recent persisted run below, or running baseline inverse-folding design in Sequence Generation.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <Link
+                to="/generation"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1426]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Go to Sequence Generation</span>
+              </Link>
+              <Link
+                to="/structure"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-700/80 bg-[#070e1d] px-4 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <span>Go to Structure Intake</span>
+              </Link>
+            </div>
+          </div>
+
+          <div className="mx-auto max-w-3xl space-y-5 border-t border-slate-800/80 pt-6">
+            <div className="rounded-xl border border-slate-800/90 bg-[#070e1d] p-5">
+              <ManualRestorationForm
+                inputId="manual-gen-id-empty"
+                labelText="Restore Persisted Generation by ID"
+                value={manualIdInput}
+                validationError={manualIdError}
+                submitLabel="Load Generation"
+                onChange={handleManualInputChange}
+                onSubmit={handleManualRestoreSubmit}
+              />
+            </div>
+
+            <RecentGenerationsPicker
+              recentGenerations={telemetry?.recent_generations ?? []}
+              isLoading={isTelemetryLoading}
+              isError={isTelemetryError}
+              onRetryTelemetry={() => refetchTelemetry()}
+              onSelectGeneration={handleSelectRecentGeneration}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* 4. Zero Candidates State (no_candidates_produced) */}
       {isZeroCandidates && (
         <div className="space-y-6">
-          <Alert variant="warning">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertTitle>Generation Output Contains Zero Candidates</AlertTitle>
-            <AlertDescription className="text-xs space-y-1">
-              <p>
-                The multi-model generation pipeline completed for target structure{' '}
-                <code>{activeData?.structureId || restoredGen?.structure_id}</code>, but produced zero candidate sequences (overall status:{' '}
-                <code>no_candidates_produced</code>).
+          <div
+            role="status"
+            className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-950/30 p-5 text-xs text-amber-100"
+          >
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+            <div className="space-y-1.5">
+              <h2 className="text-sm font-semibold text-amber-200">
+                Generation Output Contains Zero Candidates
+              </h2>
+              <p className="leading-relaxed text-amber-100/90">
+                The multi-model baseline generation run completed for target structure{' '}
+                <code className="rounded bg-amber-950/70 px-1.5 py-0.5 font-mono text-amber-200">
+                  {parsed.data?.structureId || restoredGen?.structure_id || 'Unavailable'}
+                </code>
+                , but produced zero valid candidate sequences (overall status:{' '}
+                <code className="font-mono text-amber-200">
+                  {restoredGen?.overall_status || 'no_candidates_produced'}
+                </code>
+                ).
               </p>
-              <p className="text-[11px] text-slate-500 pt-0.5">
-                This outcome can occur if the target backbone coordinates were incompatible with all three generators
-                or if sampling constraints resulted in zero candidate yield.
+              <p className="text-[11px] text-amber-200/80">
+                This can occur when all compatible model adapters fail or reject outputs, or when input backbone coordinates are incompatible.
               </p>
-            </AlertDescription>
-          </Alert>
+            </div>
+          </div>
 
-          <Card className="border-slate-200 shadow-sm">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/50 pb-4">
-              <CardTitle className="text-sm font-semibold">Generation Target Context</CardTitle>
-              <CardDescription className="text-xs">
-                Run target structure: <code className="font-mono">{activeData?.structureId || restoredGen?.structure_id}</code>
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-8 text-center space-y-4">
-              <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                No candidates are available for inspection. Please adjust the sampling parameters (e.g. increase
-                temperature or verify coordinate continuity) and relaunch sequence generation.
+          <section
+            aria-labelledby="zero-candidates-context-heading"
+            className="rounded-xl border border-slate-800/90 bg-[#0b1426]/95 p-6 shadow-lg shadow-slate-950/35 space-y-5"
+          >
+            <div className="border-b border-slate-800/80 pb-4">
+              <h3 id="zero-candidates-context-heading" className="text-sm font-semibold text-white">
+                Generation Run Metadata
+              </h3>
+              <dl className="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+                <div>
+                  <dt className="text-[11px] text-slate-400">Generation ID</dt>
+                  <dd className="mt-1 font-mono text-cyan-200">
+                    {parsed.data?.generationId || restoredGen?.generation_id || 'N/A'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-slate-400">Target Structure ID</dt>
+                  <dd className="mt-1 font-mono text-white">
+                    {parsed.data?.structureId || restoredGen?.structure_id || 'N/A'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-slate-400">Target Sequence</dt>
+                  <dd className="mt-1 font-mono text-slate-300">
+                    {(parsed.data?.targetSequence || restoredGen?.target_sequence || '').trim()
+                      ? `${(parsed.data?.targetSequence || restoredGen?.target_sequence || '').length} AA`
+                      : 'Unavailable in persisted snapshot'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="flex flex-col items-center gap-4 py-2 text-center">
+              <p className="max-w-md text-xs leading-relaxed text-slate-300">
+                No candidate sequences are available for inspection or downstream property profiling. Return to Structure Intake or Sequence Generation to configure a new baseline run.
               </p>
-              <Button
-                onClick={() => navigate('/generation')}
-                className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4 mx-auto"
+              <Link
+                to="/generation"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-5 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Return to Sequence Generation
-              </Button>
-            </CardContent>
-          </Card>
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Return to Sequence Generation</span>
+              </Link>
+            </div>
+          </section>
         </div>
       )}
 
-      {/* Valid Generation Context with Candidates */}
+      {/* 5. Valid Generation Cohort with Candidates */}
       {activeData && (
         <div className="space-y-6">
-          {/* Target Structure Context Header Card */}
-          <Card className="border-slate-200 shadow-sm">
-            <CardHeader className="border-b border-slate-100 bg-slate-50/50 pb-4">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <Dna className="h-5 w-5 text-blue-600" />
-                  <div>
-                    <CardTitle className="text-base font-semibold">Target Structure Context</CardTitle>
-                    <CardDescription className="text-xs mt-0.5">
-                      Target backbone coordinates and candidate collection summary.
-                    </CardDescription>
-                  </div>
-                </div>
-                <Badge variant="navy" className="self-start sm:self-auto text-xs px-2.5 py-1">
-                  Collection: {activeData.candidates.length} Candidate{activeData.candidates.length === 1 ? '' : 's'}
-                </Badge>
-              </div>
+          <GenerationContextPanel
+            structureId={activeData.structureId}
+            targetSequence={activeData.targetSequence}
+            candidatesCount={activeData.candidates.length}
+            generationId={activeData.generationId}
+            selectedChain={matchedRestoredGen?.selected_chain}
+            overallStatus={matchedRestoredGen?.overall_status}
+          />
 
-              {/* Metadata Bar */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-4 pt-3 border-t border-slate-200 text-xs">
-                <div>
-                  <span className="text-slate-400 block text-[11px]">Target Structure ID:</span>
-                  <span className="font-mono font-medium text-slate-800 truncate block" title={activeData.structureId}>
-                    {activeData.structureId}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[11px]">Target Sequence Length:</span>
-                  <span className="font-bold text-slate-800">{activeData.targetSequence.length} AA</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block text-[11px]">Received Candidates:</span>
-                  <span className="font-bold text-blue-700">{activeData.candidates.length} sequences</span>
-                </div>
-              </div>
-            </CardHeader>
-
-            <CardContent className="pt-4 pb-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">
-                  Native Backbone Sequence ({activeData.targetSequence.length} AA)
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowFullTarget(!showFullTarget)}
-                    className="h-6 text-[11px] px-2 text-slate-500 hover:text-slate-800"
-                  >
-                    {showFullTarget ? 'Collapse Sequence' : 'Expand Sequence'}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleCopyTarget(activeData.targetSequence)}
-                    className="h-6 text-[11px] px-2 gap-1"
-                  >
-                    {copiedTarget ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                    {copiedTarget ? 'Copied' : 'Copy'}
-                  </Button>
-                </div>
-              </div>
-              <div
-                className={`font-mono text-xs text-slate-800 break-all leading-relaxed select-all bg-slate-50 p-2.5 rounded border border-slate-200 ${
-                  showFullTarget ? 'max-h-60 overflow-y-auto' : 'max-h-16 overflow-hidden'
-                }`}
-              >
-                {activeData.targetSequence}
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Scientific Provenance Callout */}
-          <Alert variant="info">
-            <ListFilter className="h-4 w-4" />
-            <AlertTitle>Candidate Sequence Provenance & Native Model Scores</AlertTitle>
-            <AlertDescription className="text-xs space-y-1">
-              <p>
-                Candidates are deduplicated by sequence SHA-256 while retaining multi-generator provenance records.
-                Model scores (ProteinSolver pseudo-perplexity, ProteinMPNN NLL/recovery, ESM-IF1 log-likelihoods) represent
-                native computational scores.
+          {/* Scientific Provenance & Native Score Semantics Notice */}
+          <div
+            role="note"
+            className="flex items-start gap-3 rounded-xl border border-cyan-500/25 bg-[#070e1d] px-4 py-3.5 text-xs text-slate-300"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold text-white">
+                Candidate Deduplication & Unmerged Native Model Scores
               </p>
-            </AlertDescription>
-          </Alert>
+              <p className="leading-relaxed text-slate-300">
+                Identical sequences are merged by SHA-256 while preserving full per-generator provenance. Native model metrics remain strictly separate across incompatible scales: ProteinSolver (<code className="font-mono text-cyan-200">pseudo_perplexity</code>, <code className="font-mono text-cyan-200">mean_log_prob</code>), ProteinMPNN (<code className="font-mono text-teal-200">nll_score</code>, <code className="font-mono text-teal-200">sequence_recovery</code>), and ESM-IF1 (<code className="font-mono text-indigo-200">ll_fullseq</code>, <code className="font-mono text-indigo-200">ll_withcoord</code>, <code className="font-mono text-indigo-200">perplexity</code>).
+              </p>
+            </div>
+          </div>
 
-          {/* Focused Candidate Selection Card (auto-selected from URL candidate_id) */}
+          {/* Focused Candidate Panel (?candidate_id=...) */}
           {focusedCandidate && (
-            <Card className="border-indigo-300 bg-indigo-50/40 shadow-xs">
-              <CardHeader className="border-b border-indigo-100 bg-indigo-50/70 pb-3">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 rounded-md bg-indigo-100 text-indigo-700">
-                      <Eye className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">
-                          Focused Candidate Selection
-                        </span>
-                        <Badge variant="navy" className="text-[10px] font-mono">
-                          {focusedCandidate.candidate_id}
-                        </Badge>
-                      </div>
-                      <CardDescription className="text-xs text-indigo-900/80 mt-0.5">
-                        Candidate focused from ranking navigation ({focusedCandidate.sequence_length} AA, {focusedCandidate.source_models.join(', ')}).
-                      </CardDescription>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        const next = new URLSearchParams(searchParams);
-                        next.delete('candidate_id');
-                        setSearchParams(next, { replace: true });
-                      }}
-                      className="h-7 text-xs px-2.5 text-slate-500 hover:text-slate-800"
-                    >
-                      Clear Selection
-                    </Button>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="p-4 space-y-3">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
-                    <span>Full Sequence ({focusedCandidate.sequence_length} AA):</span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyTarget(focusedCandidate.sequence)}
-                      className="text-xs text-indigo-600 hover:underline flex items-center gap-1"
-                    >
-                      {copiedTarget ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                      Copy Sequence
-                    </button>
-                  </div>
-                  <div className="font-mono text-xs text-slate-900 break-all leading-relaxed select-all bg-white p-3 rounded border border-indigo-100 shadow-inner">
-                    {focusedCandidate.sequence}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-indigo-100 text-xs">
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Source Models:</span>
-                    <span className="font-medium text-slate-800">{focusedCandidate.source_models.join(', ')}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Duplication Status:</span>
-                    <span className="font-medium text-slate-800">
-                      {focusedCandidate.duplicate_status ? `Merged (${focusedCandidate.occurrence_count}×)` : 'Unique'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Target Novelty:</span>
-                    <span className="font-medium text-slate-800">
-                      {focusedCandidate.identical_to_target ? 'Native Match' : 'Novel Sequence'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Native Scores:</span>
-                    <span className="font-mono text-[11px] text-slate-800">
-                      {Object.entries(focusedCandidate.model_scores)
-                        .filter(([_, v]) => v !== null)
-                        .map(([k, v]) => `${k}: ${v?.toFixed(2)}`)
-                        .join(' | ') || 'None'}
-                    </span>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+            <FocusedCandidatePanel
+              candidate={focusedCandidate}
+              onClearSelection={() => {
+                const next = new URLSearchParams(searchParams);
+                next.delete('candidate_id');
+                setSearchParams(next, { replace: true });
+              }}
+            />
           )}
 
-          {/* Invalid or not-found candidate alert */}
+          {/* Invalid or Not-Found Candidate Alert */}
           {candidateIdParam && activeData && !focusedCandidate && !isRestoring && (
-            <Alert variant="warning">
-              <AlertCircle className="h-4 w-4" />
-              <AlertTitle>Candidate Not Found</AlertTitle>
-              <AlertDescription className="text-xs mt-0.5">
-                Candidate <code>{candidateIdParam}</code> was not found in generation cohort <code>{activeData.generationId}</code>. Inspecting complete collection below.
-              </AlertDescription>
-            </Alert>
+            <div
+              role="alert"
+              className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-3.5 text-xs text-amber-100"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-amber-200">Candidate Not Found</p>
+                <p className="text-amber-100/90">
+                  Candidate <code className="font-mono text-amber-200">{candidateIdParam}</code> was not found in generation cohort{' '}
+                  <code className="font-mono text-amber-200">{activeData.generationId || 'current session'}</code>. Displaying the full candidate collection below.
+                </p>
+              </div>
+            </div>
           )}
 
-          {/* Reused CandidateExplorerCard Component */}
+          {/* Reused Stage 2D-4 CandidateExplorerCard (untouched shared component) */}
           <CandidateExplorerCard
             candidates={activeData.candidates}
             targetSequence={activeData.targetSequence}
           />
 
-          {/* Downstream Workflow Navigation Bar */}
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-lg border border-blue-200 bg-blue-50/60">
-            <div>
-              <h4 className="text-sm font-semibold text-blue-900">
-                Candidate Exploration Ready ({activeData.candidates.length} Unique Candidates)
-              </h4>
-              <p className="text-xs text-blue-700 mt-0.5">
-                Proceed to Stage 04 to evaluate sequence properties (ProtParam), secondary structure (S4PRED), solubility (NetSolP), and thermostability (TmProt).
+          {/* Downstream Workflow Handoff Bar */}
+          <section
+            aria-labelledby="candidates-downstream-heading"
+            className="flex flex-col gap-4 rounded-xl border border-teal-500/35 bg-gradient-to-r from-[#0b1426] via-[#071526] to-[#081c2b] p-5 lg:flex-row lg:items-center lg:justify-between sm:p-6"
+          >
+            <div className="min-w-0">
+              <h2 id="candidates-downstream-heading" className="text-sm font-bold text-white sm:text-base">
+                Candidate Exploration Ready ({activeData.candidates.length} Unique Candidate
+                {activeData.candidates.length === 1 ? '' : 's'})
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-300">
+                Carry this cohort into biophysical property prediction (NetSolP solubility, TmProt thermostability) or review multi-objective Pareto rankings.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5 lg:justify-end">
               {returnToRankingUrl && (
-                <Link to={returnToRankingUrl}>
-                  <Button variant="outline" className="gap-1.5 text-xs h-9 px-3.5 text-indigo-700 border-indigo-300 hover:bg-indigo-50 font-medium">
-                    <TrendingUp className="h-3.5 w-3.5 text-indigo-600" />
-                    Return to Ranking
-                  </Button>
+                <Link
+                  to={returnToRankingUrl}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-200 transition-colors hover:bg-indigo-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  <TrendingUp className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />
+                  <span>Return to Ranking</span>
+                </Link>
+              )}
+
+              {rankingShortcutUrl && (
+                <Link
+                  to={rankingShortcutUrl}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0b1426] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  <TrendingUp className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  <span>Pareto Ranking</span>
                 </Link>
               )}
 
               <Link
-                to={activeData.generationId ? `/properties?generation_id=${encodeURIComponent(activeData.generationId)}` : '/properties'}
+                to={
+                  activeData.generationId
+                    ? `/properties?generation_id=${encodeURIComponent(activeData.generationId)}`
+                    : '/properties'
+                }
                 state={{
                   candidates: activeData.candidates,
                   structureId: activeData.structureId,
                   targetSequence: activeData.targetSequence,
                   generationId: activeData.generationId,
                 }}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-gradient-to-r from-cyan-500 to-teal-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-950/40 transition-all hover:from-cyan-400 hover:to-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
-                <Button className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Proceed to Evaluation & Properties
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Proceed to Evaluation & Properties</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
 
-              <Link to="/generation">
-                <Button variant="outline" className="gap-1.5 text-xs h-9 px-3.5 text-slate-700 border-slate-300 hover:bg-slate-100">
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  New Generation Run
-                </Button>
+              <Link
+                to="/generation"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0b1426] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>New Generation Run</span>
               </Link>
             </div>
-          </div>
+          </section>
         </div>
       )}
     </PageContainer>

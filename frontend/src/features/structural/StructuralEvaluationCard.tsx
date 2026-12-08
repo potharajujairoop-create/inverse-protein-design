@@ -1,36 +1,61 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { Button } from '@/components/ui/Button';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import {
-  Compass,
-  Play,
-  Loader2,
   AlertCircle,
   AlertTriangle,
-  RefreshCw,
+  Check,
   ChevronDown,
   ChevronRight,
-  ShieldAlert,
+  Compass,
+  Copy,
   Info,
+  Loader2,
+  Play,
+  RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
-import {
-  GenerationStructuralEvaluationResponse,
-  CandidateStructuralEvaluationItem,
-  ColabPredictionStatusResponse,
-} from '@/types/api';
+import { useCopyFeedback } from '@/features/candidates';
 import {
   evaluateGenerationStructure,
   getColabPredictionStatus,
   getGenerationStructuralEvaluation,
 } from '@/services/apiServices';
+import type {
+  CandidateStructuralEvaluationItem,
+  ColabPredictionStatusResponse,
+  GenerationStructuralEvaluationResponse,
+} from '@/types/api';
 
 interface StructuralEvaluationCardProps {
   generationId: string;
   candidatesCount: number;
   onEvaluationComplete?: (result: GenerationStructuralEvaluationResponse) => void;
+}
+
+function getBatchBadgeClass(status: string): string {
+  switch (status) {
+    case 'completed':
+      return 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300';
+    case 'partially_completed':
+      return 'border-amber-500/40 bg-amber-950/40 text-amber-200';
+    case 'failed':
+      return 'border-rose-500/40 bg-rose-950/40 text-rose-300';
+    default:
+      return 'border-slate-700 bg-slate-900 text-slate-300';
+  }
+}
+
+function getItemBadgeClass(status: string): string {
+  switch (status) {
+    case 'evaluated':
+      return 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300';
+    case 'failed':
+      return 'border-rose-500/40 bg-rose-950/40 text-rose-300';
+    case 'skipped':
+      return 'border-amber-500/40 bg-amber-950/40 text-amber-200';
+    default:
+      return 'border-slate-700 bg-slate-900 text-slate-300';
+  }
 }
 
 export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> = ({
@@ -39,17 +64,21 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
   onEvaluationComplete,
 }) => {
   const queryClient = useQueryClient();
-  const [evaluationResult, setEvaluationResult] = useState<GenerationStructuralEvaluationResponse | null>(null);
-  const [filterStatus, setFilterStatus] = useState<'all' | 'evaluated' | 'skipped' | 'not_evaluated' | 'failed'>('all');
+  const { copyText, getStatus } = useCopyFeedback();
+
+  const [evaluationResult, setEvaluationResult] =
+    useState<GenerationStructuralEvaluationResponse | null>(null);
+  const [filterStatus, setFilterStatus] = useState<
+    'all' | 'evaluated' | 'skipped' | 'not_evaluated' | 'failed'
+  >('all');
   const [expandedCandidateId, setExpandedCandidateId] = useState<string | null>(null);
 
-  // Reset local mutation state when generationId changes to avoid cross-generation data leakage
   useEffect(() => {
     setEvaluationResult(null);
     setExpandedCandidateId(null);
+    setFilterStatus('all');
   }, [generationId]);
 
-  // 1a. Persisted Structural Evaluation Query (Automatic Restoration)
   const {
     data: persistedEvaluation,
     isLoading: isLoadingEvaluation,
@@ -64,23 +93,25 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
     },
     enabled: Boolean(generationId && generationId.trim()),
     staleTime: 30000,
-    retry: (failureCount, error: any) => {
-      if (error?.response?.status === 404) return false;
+    retry: (failureCount, error: unknown) => {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (status === 404) return false;
       return failureCount < 2;
     },
   });
 
-  // Effective evaluation result (mutation result takes precedence over queried data)
   const effectiveEvaluationResult = evaluationResult ?? persistedEvaluation ?? null;
 
-  // Propagate restored results to parent / leaderboard if previously evaluated
   useEffect(() => {
-    if (persistedEvaluation && persistedEvaluation.status !== 'not_evaluated' && !evaluationResult) {
+    if (
+      persistedEvaluation &&
+      persistedEvaluation.status !== 'not_evaluated' &&
+      !evaluationResult
+    ) {
       onEvaluationComplete?.(persistedEvaluation);
     }
   }, [persistedEvaluation, evaluationResult, onEvaluationComplete]);
 
-  // 1b. Prediction Readiness Query
   const {
     data: predictionStatus,
     isFetching: isFetchingStatus,
@@ -98,19 +129,16 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
     staleTime: 30000,
   });
 
-  // 2. Synchronous Generation Structural Evaluation Mutation
   const evaluationMutation = useMutation<GenerationStructuralEvaluationResponse, Error>({
     mutationFn: async () => {
       if (!generationId || !generationId.trim()) {
         throw new Error('Generation ID is required.');
       }
-      // allowMock is strictly false for scientific quarantine
       return await evaluateGenerationStructure(generationId.trim(), false);
     },
     onSuccess: (data) => {
       setEvaluationResult(data);
       onEvaluationComplete?.(data);
-      // Synchronize TanStack cache for this generation
       queryClient.setQueryData(['generationStructuralEvaluation', generationId.trim()], data);
     },
   });
@@ -126,298 +154,531 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
     setExpandedCandidateId((prev) => (prev === id ? null : id));
   };
 
-  // Readiness computation
   const structuresPredicted = predictionStatus?.structures_predicted ?? null;
   const isReadyToEvaluate =
-    typeof structuresPredicted === 'number' && Number.isFinite(structuresPredicted) && structuresPredicted > 0;
+    typeof structuresPredicted === 'number' &&
+    Number.isFinite(structuresPredicted) &&
+    structuresPredicted > 0;
 
   const isEvaluating = evaluationMutation.isPending;
-
-  // Has evaluated data to show
   const hasEvaluatedData =
     effectiveEvaluationResult && effectiveEvaluationResult.status !== 'not_evaluated';
 
-  // Filter items for table display
   const items: CandidateStructuralEvaluationItem[] = effectiveEvaluationResult?.items ?? [];
-  const notEvaluatedCount = effectiveEvaluationResult?.not_evaluated_candidates ?? (
-    items.filter((item) => item.status === 'not_evaluated').length
-  );
+  const notEvaluatedCount =
+    effectiveEvaluationResult?.not_evaluated_candidates ??
+    items.filter((item) => item.status === 'not_evaluated').length;
+
   const filteredItems = items.filter((item) => {
     if (filterStatus === 'all') return true;
     return item.status === filterStatus;
   });
 
-  // Batch status helper
-  const getBatchStatusBadgeVariant = (status: string) => {
-    switch (status) {
-      case 'completed':
-        return 'default';
-      case 'partially_completed':
-        return 'outline';
-      case 'failed':
-        return 'destructive';
-      case 'no_eligible_candidates':
-      default:
-        return 'secondary';
-    }
+  const renderCoverageMetric = (val?: number | null) =>
+    typeof val === 'number' && Number.isFinite(val) ? `${(val * 100).toFixed(1)}%` : '—';
+
+  const renderAlignedPairIdentity = (item: CandidateStructuralEvaluationItem) => {
+    const derived =
+      item.aligned_pair_identity ??
+      (typeof item.sequence_identity === 'number' &&
+      typeof item.target_alignment_coverage === 'number' &&
+      item.target_alignment_coverage > 0
+        ? Math.round((item.sequence_identity / item.target_alignment_coverage) * 10000) / 10000
+        : null);
+    return typeof derived === 'number' && Number.isFinite(derived)
+      ? `${(derived * 100).toFixed(1)}%`
+      : null;
+  };
+
+  const renderDetailPanel = (item: CandidateStructuralEvaluationItem) => {
+    const predCopyStatus = item.prediction_id ? getStatus(`seval-pred:${item.candidate_id}`) : undefined;
+    const evalCopyStatus = item.evaluation_id ? getStatus(`seval-eval:${item.candidate_id}`) : undefined;
+    const alignedIdentity = renderAlignedPairIdentity(item);
+
+    return (
+      <div className="space-y-3 text-[11px] text-slate-300">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {item.target_chain_id && (
+            <div>
+              <span className="block text-slate-400">Target Chain</span>
+              <span className="font-mono font-semibold text-white">{item.target_chain_id}</span>
+            </div>
+          )}
+          {item.candidate_chain_id && (
+            <div>
+              <span className="block text-slate-400">Candidate Chain</span>
+              <span className="font-mono font-semibold text-white">{item.candidate_chain_id}</span>
+            </div>
+          )}
+          {item.d0_angstrom !== null && typeof item.d0_angstrom === 'number' && (
+            <div>
+              <span className="block text-slate-400">Scaling Factor (d0)</span>
+              <span className="font-mono text-cyan-200">{item.d0_angstrom.toFixed(3)} Å</span>
+            </div>
+          )}
+          {item.tm_score_type && (
+            <div>
+              <span className="block text-slate-400">Score Algorithm</span>
+              <span className="font-mono text-slate-200">{item.tm_score_type}</span>
+            </div>
+          )}
+          <div>
+            <span className="block text-slate-400">Target Alignment Coverage</span>
+            <span className="font-mono text-teal-200">
+              {renderCoverageMetric(item.target_alignment_coverage)}
+            </span>
+          </div>
+          <div>
+            <span className="block text-slate-400">Candidate Alignment Coverage</span>
+            <span className="font-mono text-teal-200">
+              {renderCoverageMetric(item.candidate_alignment_coverage)}
+            </span>
+          </div>
+          <div>
+            <span className="block text-slate-400">Target Cα Availability</span>
+            <span className="font-mono text-slate-200">
+              {renderCoverageMetric(item.target_coordinate_coverage)}
+            </span>
+          </div>
+          <div>
+            <span className="block text-slate-400">Candidate Cα Availability</span>
+            <span className="font-mono text-slate-200">
+              {renderCoverageMetric(item.candidate_coordinate_coverage)}
+            </span>
+          </div>
+          {alignedIdentity && (
+            <div>
+              <span className="block text-slate-400">Aligned-Pair Identity</span>
+              <span className="font-mono text-slate-200">{alignedIdentity}</span>
+            </div>
+          )}
+          {item.evaluated_at && (
+            <div>
+              <span className="block text-slate-400">Evaluated At</span>
+              <span className="font-mono text-slate-300">{item.evaluated_at}</span>
+            </div>
+          )}
+          {item.prediction_id && (
+            <div className="min-w-0">
+              <span className="block truncate text-slate-400">Prediction ID</span>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <code className="truncate font-mono text-slate-200">{item.prediction_id}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText(`seval-pred:${item.candidate_id}`, item.prediction_id!)}
+                  aria-label={`Copy prediction ID for ${item.candidate_id}`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:border-cyan-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  {predCopyStatus === 'copied' ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : predCopyStatus === 'error' ? (
+                    <span className="text-rose-300">Err</span>
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+          {item.evaluation_id && (
+            <div className="min-w-0">
+              <span className="block truncate text-slate-400">Evaluation ID</span>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <code className="truncate font-mono text-slate-200">{item.evaluation_id}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText(`seval-eval:${item.candidate_id}`, item.evaluation_id!)}
+                  aria-label={`Copy evaluation ID for ${item.candidate_id}`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:border-cyan-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                >
+                  {evalCopyStatus === 'copied' ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : evalCopyStatus === 'error' ? (
+                    <span className="text-rose-300">Err</span>
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {item.skip_reason && (
+          <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 p-2.5 text-amber-200">
+            <strong>Skip Reason:</strong> {item.skip_reason}
+          </div>
+        )}
+
+        {item.error_message && (
+          <div className="rounded-lg border border-rose-500/35 bg-rose-950/30 p-2.5 text-rose-200">
+            <strong>Superposition Error:</strong> {item.error_message}
+          </div>
+        )}
+
+        {item.comparison_warnings && item.comparison_warnings.length > 0 && (
+          <div className="space-y-1 rounded-lg border border-slate-700/80 bg-[#070e1d] p-2.5">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-200">
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <span>Methodological Notes</span>
+            </div>
+            <ul className="list-disc list-inside space-y-0.5 text-slate-300">
+              {item.comparison_warnings.map((warn, idx) => (
+                <li key={idx}>{warn}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
-    <Card className="border-indigo-100 bg-white shadow-xs">
-      <CardHeader className="pb-3 border-b border-slate-100">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-100">
-              <Compass className="h-5 w-5" />
+    <section
+      aria-labelledby="struct-eval-heading"
+      className="rounded-xl border border-slate-800 bg-[#0b1426] shadow-lg overflow-hidden"
+    >
+      {/* Header */}
+      <div className="border-b border-slate-800/90 bg-[#070e1d] px-5 py-4 sm:px-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-950/50 text-cyan-300">
+              <Compass className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <CardTitle className="text-base font-semibold text-slate-900">
-                  3D Structural Evaluation & Rigid-Body Superposition
-                </CardTitle>
-                <Badge variant="outline" className="text-[10px] border-blue-200 text-blue-700 bg-blue-50/50">
-                  Stage 05 – Step 4H-3B
-                </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="struct-eval-heading" className="text-base font-semibold text-white">
+                  3. Evaluate Structural Similarity (Kabsch Superposition)
+                </h2>
+                <span className="rounded-full border border-cyan-500/30 bg-cyan-950/40 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                  Step 3 · Rigid Alignment
+                </span>
               </div>
-              <CardDescription className="text-xs text-slate-500 mt-0.5">
-                Executes optimal Kabsch C-alpha superposition and calculates rigid-body RMSD (Å) and fixed-alignment TM-score against native backbone.
-              </CardDescription>
+              <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                Compute optimal Kabsch Cα rigid-body superposition on imported predicted structures
+                against the target backbone to extract Cα RMSD (Å), fixed-alignment TM-like score,
+                and alignment coverages.
+              </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              onClick={handleExecuteEvaluation}
-              disabled={!isReadyToEvaluate || isEvaluating || !generationId.trim()}
-              className="gap-2 bg-blue-600 hover:bg-blue-700 text-white text-xs h-9 px-4 font-medium"
-            >
-              {isEvaluating ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Computing Superposition...
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5" />
+          <button
+            type="button"
+            onClick={handleExecuteEvaluation}
+            disabled={!isReadyToEvaluate || isEvaluating || !generationId.trim()}
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-2 rounded-lg border border-cyan-500/40 bg-gradient-to-r from-cyan-600 to-teal-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:from-cyan-500 hover:to-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isEvaluating ? (
+              <>
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+                <span>Computing Superposition...</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
                   {hasEvaluatedData ? 'Re-run Structural Evaluation' : 'Execute Structural Evaluation'}
-                </>
-              )}
-            </Button>
-          </div>
+                </span>
+              </>
+            )}
+          </button>
         </div>
-      </CardHeader>
+      </div>
 
-      <CardContent className="pt-4 space-y-4">
-        {/* Section A: Prediction Readiness Bar */}
-        <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+      <div className="p-5 sm:p-6 space-y-4">
+        {/* Prediction Readiness Bar */}
+        <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#070e1d] px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
-            <span className="text-slate-500 font-medium">Prediction Status:</span>
+            <span className="font-medium text-slate-400">Prediction Readiness:</span>
             {predictionStatus ? (
-              <Badge
-                variant={
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
                   predictionStatus.status === 'fully_imported'
-                    ? 'default'
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
                     : predictionStatus.status === 'partially_imported'
-                    ? 'outline'
-                    : 'secondary'
-                }
-                className="capitalize text-[11px]"
+                    ? 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-300'
+                }`}
               >
                 {predictionStatus.status.replace('_', ' ')}
-              </Badge>
+              </span>
             ) : (
-              <span className="text-slate-400">Loading...</span>
+              <span className="text-slate-400">Checking prediction status...</span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-4 text-slate-600">
-            <div>
-              Total Candidates:{' '}
-              <strong className="font-mono text-slate-800">
+          <div className="flex flex-wrap items-center gap-4 text-slate-300">
+            <span>
+              Total:{' '}
+              <strong className="font-mono text-white">
                 {predictionStatus?.total_candidates ?? candidatesCount}
               </strong>
-            </div>
-            <div>
-              Imported Structures:{' '}
-              <strong className="font-mono text-emerald-700">
-                {predictionStatus?.structures_predicted !== undefined ? predictionStatus.structures_predicted : '—'}
+            </span>
+            <span>
+              Imported:{' '}
+              <strong className="font-mono text-emerald-300">
+                {predictionStatus?.structures_predicted !== undefined
+                  ? predictionStatus.structures_predicted
+                  : '—'}
               </strong>
-            </div>
-            <div>
-              Failed Structures:{' '}
-              <strong className={`font-mono ${predictionStatus && predictionStatus.structures_failed > 0 ? 'text-rose-700' : 'text-slate-600'}`}>
-                {predictionStatus?.structures_failed !== undefined ? predictionStatus.structures_failed : '—'}
+            </span>
+            <span>
+              Failed:{' '}
+              <strong
+                className={`font-mono ${
+                  predictionStatus && predictionStatus.structures_failed > 0
+                    ? 'text-rose-300'
+                    : 'text-slate-300'
+                }`}
+              >
+                {predictionStatus?.structures_failed !== undefined
+                  ? predictionStatus.structures_failed
+                  : '—'}
               </strong>
-            </div>
-            <Button
-              variant="ghost"
-              size="sm"
+            </span>
+            <button
+              type="button"
               onClick={() => refetchStatus()}
               disabled={isFetchingStatus || !generationId.trim()}
-              className="h-7 px-2 text-slate-600 hover:text-slate-900 gap-1 text-[11px]"
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3 w-3 ${isFetchingStatus ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+              <RefreshCw
+                className={`h-3 w-3 text-cyan-400 ${
+                  isFetchingStatus ? 'animate-spin motion-reduce:animate-none' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>Refresh</span>
+            </button>
           </div>
         </div>
 
-        {/* Readiness Warning / Guidance */}
+        {/* Readiness Warning */}
         {!isReadyToEvaluate && !statusError && (
-          <Alert variant="warning">
-            <AlertTriangle className="h-4 w-4" />
-            <AlertTitle>ESMFold Structures Required for Evaluation</AlertTitle>
-            <AlertDescription className="text-xs mt-1 leading-relaxed">
-              No imported 3D structures are currently available for this generation job.
-              Please export candidate sequences, execute remote folding in Google Colab, and import your results ZIP package
-              in <strong>Step 4H-2B</strong> above before running structural evaluation.
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* Status Retrieval Error */}
-        {statusError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle>Prediction Status Retrieval Error</AlertTitle>
-            <AlertDescription className="text-xs mt-1">
-              Could not retrieve structure prediction readiness: {statusError.message}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* Evaluation Mutation Error */}
-        {evaluationMutation.isError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle>Structural Evaluation Computation Failed</AlertTitle>
-            <AlertDescription className="text-xs mt-1">
-              {evaluationMutation.error.message || 'An error occurred during coordinate alignment and superposition.'}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* Persisted Evaluation Retrieval Loading */}
-        {isLoadingEvaluation && !effectiveEvaluationResult && (
-          <div className="flex items-center gap-2 p-3 text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg">
-            <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
-            <span>Checking for persisted structural evaluation records...</span>
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-950/20 p-3.5 text-xs text-amber-100"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-amber-200">
+                Imported ESMFold Structures Required
+              </p>
+              <p className="mt-1 text-amber-100/85">
+                No completed ESMFold structures are imported for this cohort yet. Complete Step 1
+                (Export) and Step 2 (Import Colab ZIP) above before running Kabsch superposition.
+              </p>
+            </div>
           </div>
         )}
 
-        {/* Persisted Evaluation Query Error */}
-        {evaluationQueryError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle>Structural Evaluation Retrieval Error</AlertTitle>
-            <AlertDescription className="text-xs mt-1">
-              {evaluationQueryError.message || 'Could not load existing structural evaluations.'}
-            </AlertDescription>
-          </Alert>
+        {statusError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-rose-200">Prediction Status Retrieval Error</p>
+              <p className="mt-1 text-rose-200/90">
+                Could not retrieve structure readiness: {statusError.message}
+              </p>
+            </div>
+          </div>
         )}
 
-        {/* Section B: Batch Evaluation Summary */}
+        {evaluationMutation.isError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-rose-200">Structural Evaluation Failed</p>
+              <p className="mt-1 text-rose-200/90">
+                {evaluationMutation.error.message ||
+                  'An error occurred during coordinate alignment and superposition.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {(isLoadingEvaluation || isEvaluating) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2.5 rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-4 py-3 text-xs text-cyan-200"
+          >
+            <Loader2
+              className="h-4 w-4 shrink-0 animate-spin text-cyan-400 motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <span>
+              {isEvaluating
+                ? 'Running global sequence alignment, Kabsch SVD superposition, and RMSD / TM-like calculation...'
+                : 'Checking for persisted structural evaluation records...'}
+            </span>
+          </div>
+        )}
+
+        {evaluationQueryError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 p-3.5 text-xs text-rose-100"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+            <div>
+              <p className="font-semibold text-rose-200">Structural Evaluation Retrieval Error</p>
+              <p className="mt-1 text-rose-200/90">
+                {evaluationQueryError.message || 'Could not load existing structural evaluations.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Evaluation Results */}
         {effectiveEvaluationResult && (
           <div className="space-y-4">
-            {/* Metadata Overview Banner */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-[#070e1d] p-3.5 text-xs sm:grid-cols-4 lg:grid-cols-7">
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Batch Status</span>
-                <Badge
-                  variant={getBatchStatusBadgeVariant(effectiveEvaluationResult.status)}
-                  className="capitalize text-[10px] mt-0.5"
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Batch Status
+                </span>
+                <span
+                  className={`mt-1 inline-block rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${getBatchBadgeClass(
+                    effectiveEvaluationResult.status
+                  )}`}
                 >
                   {effectiveEvaluationResult.status.replace('_', ' ')}
-                </Badge>
-              </div>
-              <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Target Backbone</span>
-                <span className="font-mono font-medium text-slate-800 block mt-0.5" title={effectiveEvaluationResult.target_structure_id}>
-                  {effectiveEvaluationResult.target_structure_id} (Chain {effectiveEvaluationResult.selected_chain})
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Total Candidates</span>
-                <span className="font-mono font-medium text-slate-800 block mt-0.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Target Backbone
+                </span>
+                <span
+                  className="mt-1 block font-mono font-medium text-cyan-200"
+                  title={effectiveEvaluationResult.target_structure_id}
+                >
+                  {effectiveEvaluationResult.target_structure_id} (Chain{' '}
+                  {effectiveEvaluationResult.selected_chain})
+                </span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Total
+                </span>
+                <span className="mt-1 block font-mono font-medium text-white">
                   {effectiveEvaluationResult.total_candidates}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Evaluated</span>
-                <span className="font-mono font-semibold text-emerald-700 block mt-0.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Evaluated
+                </span>
+                <span className="mt-1 block font-mono font-semibold text-emerald-300">
                   {effectiveEvaluationResult.evaluated_candidates}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Skipped</span>
-                <span className="font-mono text-slate-600 block mt-0.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Skipped
+                </span>
+                <span className="mt-1 block font-mono text-amber-200">
                   {effectiveEvaluationResult.skipped_candidates}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Not Evaluated</span>
-                <span className="font-mono text-slate-600 block mt-0.5">
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Not Evaluated
+                </span>
+                <span className="mt-1 block font-mono text-slate-300">
                   {effectiveEvaluationResult.not_evaluated_candidates ?? notEvaluatedCount}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-400 block uppercase tracking-wider">Failed</span>
-                <span className={`font-mono font-semibold block mt-0.5 ${effectiveEvaluationResult.failed_candidates > 0 ? 'text-rose-700' : 'text-slate-600'}`}>
+                <span className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Failed
+                </span>
+                <span
+                  className={`mt-1 block font-mono font-semibold ${
+                    effectiveEvaluationResult.failed_candidates > 0
+                      ? 'text-rose-300'
+                      : 'text-slate-300'
+                  }`}
+                >
                   {effectiveEvaluationResult.failed_candidates}
                 </span>
               </div>
             </div>
 
-            {/* Empty State / Not Evaluated */}
             {effectiveEvaluationResult.status === 'not_evaluated' && (
-              <Alert variant="info" className="border-indigo-100 bg-indigo-50/40 text-indigo-900">
-                <Info className="h-4 w-4 text-indigo-600" />
-                <AlertTitle>No Previous Structural Evaluation Found</AlertTitle>
-                <AlertDescription className="text-xs mt-1 leading-relaxed">
-                  No 3D structural evaluations have been performed yet for generation{' '}
-                  <code className="font-mono font-semibold">{generationId}</code>.
-                  {isReadyToEvaluate
-                    ? " Imported 3D structures are ready. Click 'Execute Structural Evaluation' above to compute Kabsch rigid superposition against the target backbone."
-                    : " Please import predicted structures from Google Colab in Step 4H-2B to enable structural evaluation."}
-                </AlertDescription>
-              </Alert>
+              <div className="flex items-start gap-2.5 rounded-lg border border-cyan-500/25 bg-cyan-950/20 p-3.5 text-xs text-slate-200">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold text-white">No Previous Structural Evaluation Found</p>
+                  <p className="mt-1 text-slate-300">
+                    Cohort <code className="font-mono text-cyan-200">{generationId}</code> has no
+                    persisted superposition metrics yet.
+                    {isReadyToEvaluate
+                      ? ' Click Execute Structural Evaluation above to align imported structures.'
+                      : ' Import predicted ESMFold structures first in Step 2.'}
+                  </p>
+                </div>
+              </div>
             )}
 
-            {/* Empty State / No Eligible Candidates */}
             {effectiveEvaluationResult.status === 'no_eligible_candidates' && (
-              <Alert variant="warning">
-                <AlertTriangle className="h-4 w-4" />
-                <AlertTitle>No Eligible Candidate Structures</AlertTitle>
-                <AlertDescription className="text-xs mt-1">
-                  None of the candidates in this generation possess an imported 3D structure eligible for superposition.
-                  Please complete the Step 4H-2B Colab import workflow.
-                </AlertDescription>
-              </Alert>
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-950/25 p-3.5 text-xs text-amber-100"
+              >
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                  aria-hidden="true"
+                />
+                <div>
+                  <p className="font-semibold text-amber-200">No Eligible Candidate Structures</p>
+                  <p className="mt-1 text-amber-100/85">
+                    None of the candidates in this cohort possess an imported 3D structure eligible
+                    for superposition.
+                  </p>
+                </div>
+              </div>
             )}
 
-            {/* Section C: Candidate Evaluation Table */}
             {effectiveEvaluationResult.status !== 'not_evaluated' && (
-              <div className="border border-slate-200 rounded-lg overflow-hidden">
-                {/* Filter Tabs */}
-                <div className="flex flex-wrap border-b border-slate-200 bg-slate-50/70 p-1 gap-1">
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#070e1d]">
+                {/* Filter Bar */}
+                <div
+                  role="group"
+                  aria-label="Filter structural evaluation items"
+                  className="flex flex-wrap gap-1.5 border-b border-slate-800 bg-[#040914] p-2"
+                >
                   <button
                     type="button"
+                    aria-pressed={filterStatus === 'all'}
                     onClick={() => setFilterStatus('all')}
-                    className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                    className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                       filterStatus === 'all'
-                        ? 'bg-white text-blue-700 shadow-xs border border-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'border border-cyan-500/40 bg-cyan-950/50 text-cyan-200'
+                        : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                     }`}
                   >
-                    All Items ({items.length})
+                    All ({items.length})
                   </button>
                   <button
                     type="button"
+                    aria-pressed={filterStatus === 'evaluated'}
                     onClick={() => setFilterStatus('evaluated')}
-                    className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                    className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                       filterStatus === 'evaluated'
-                        ? 'bg-white text-emerald-700 shadow-xs border border-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'border border-emerald-500/40 bg-emerald-950/45 text-emerald-300'
+                        : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                     }`}
                   >
                     Evaluated ({effectiveEvaluationResult.evaluated_candidates})
@@ -425,11 +686,12 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
                   {effectiveEvaluationResult.skipped_candidates > 0 && (
                     <button
                       type="button"
+                      aria-pressed={filterStatus === 'skipped'}
                       onClick={() => setFilterStatus('skipped')}
-                      className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                      className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                         filterStatus === 'skipped'
-                          ? 'bg-white text-slate-700 shadow-xs border border-slate-200'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'border border-amber-500/40 bg-amber-950/45 text-amber-200'
+                          : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                       }`}
                     >
                       Skipped ({effectiveEvaluationResult.skipped_candidates})
@@ -438,11 +700,12 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
                   {notEvaluatedCount > 0 && (
                     <button
                       type="button"
+                      aria-pressed={filterStatus === 'not_evaluated'}
                       onClick={() => setFilterStatus('not_evaluated')}
-                      className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                      className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                         filterStatus === 'not_evaluated'
-                          ? 'bg-white text-slate-700 shadow-xs border border-slate-200'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'border border-slate-600 bg-slate-800 text-slate-200'
+                          : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                       }`}
                     >
                       Not Evaluated ({notEvaluatedCount})
@@ -451,11 +714,12 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
                   {effectiveEvaluationResult.failed_candidates > 0 && (
                     <button
                       type="button"
+                      aria-pressed={filterStatus === 'failed'}
                       onClick={() => setFilterStatus('failed')}
-                      className={`py-1.5 px-3 text-xs font-semibold rounded transition-colors ${
+                      className={`min-h-[32px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                         filterStatus === 'failed'
-                          ? 'bg-white text-rose-700 shadow-xs border border-slate-200'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'border border-rose-500/40 bg-rose-950/45 text-rose-300'
+                          : 'border border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
                       }`}
                     >
                       Failed ({effectiveEvaluationResult.failed_candidates})
@@ -463,342 +727,257 @@ export const StructuralEvaluationCard: React.FC<StructuralEvaluationCardProps> =
                   )}
                 </div>
 
-              {/* Table Body */}
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50/90 text-slate-500 border-b border-slate-200 text-[11px] uppercase tracking-wider font-semibold">
-                      <th className="py-2.5 px-3 w-8"></th>
-                      <th className="py-2.5 px-3">Candidate</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3 text-right">C-alpha RMSD (Å)</th>
-                      <th className="py-2.5 px-3 text-right">Fixed TM-Score</th>
-                      <th className="py-2.5 px-3 text-right">Alignment Length</th>
-                      <th
-                        className="py-2.5 px-3 text-right"
-                        title="Target-Normalized Sequence Identity: Identical aligned residue pairs / total target sequence length"
-                      >
-                        Target-Normalized Seq Identity
-                      </th>
-                      <th className="py-2.5 px-3 text-right">Mean pLDDT</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredItems.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-6 text-center text-xs text-slate-400">
-                          No candidates match the selected filter.
-                        </td>
+                {/* Desktop Table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800 bg-[#040914] text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        <th className="px-3 py-2.5">Details</th>
+                        <th className="px-3 py-2.5">Candidate</th>
+                        <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5 text-right">Cα RMSD (Å)</th>
+                        <th className="px-3 py-2.5 text-right">Fixed TM-like</th>
+                        <th className="px-3 py-2.5 text-right">Pairs (Length)</th>
+                        <th className="px-3 py-2.5 text-right">Target Cov.</th>
+                        <th className="px-3 py-2.5 text-right">Cand. Cov.</th>
+                        <th className="px-3 py-2.5 text-right">Mean pLDDT [0–100]</th>
                       </tr>
-                    ) : (
-                      filteredItems.map((item) => {
-                        const isExpanded = expandedCandidateId === item.candidate_id;
-                        return (
-                          <React.Fragment key={item.candidate_id}>
-                            <tr
-                              className={`hover:bg-slate-50/60 cursor-pointer transition-colors ${
-                                isExpanded ? 'bg-blue-50/20' : ''
-                              }`}
-                              onClick={() => toggleExpandCandidate(item.candidate_id)}
-                              tabIndex={0}
-                              role="button"
-                              aria-expanded={isExpanded}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  toggleExpandCandidate(item.candidate_id);
-                                }
-                              }}
-                            >
-                              <td className="py-2.5 px-3 text-slate-400">
-                                {isExpanded ? (
-                                  <ChevronDown className="h-3.5 w-3.5 text-slate-600" />
-                                ) : (
-                                  <ChevronRight className="h-3.5 w-3.5" />
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3 font-mono font-medium text-slate-900">
-                                {item.candidate_id}
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <Badge
-                                  variant={
-                                    item.status === 'evaluated'
-                                      ? 'default'
-                                      : item.status === 'failed'
-                                      ? 'destructive'
-                                      : 'secondary'
-                                  }
-                                  className="text-[10px] capitalize"
-                                >
-                                  {item.status}
-                                </Badge>
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono text-slate-800">
-                                {typeof item.aligned_rmsd === 'number' && Number.isFinite(item.aligned_rmsd)
-                                  ? `${item.aligned_rmsd.toFixed(4)} Å`
-                                  : '—'}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono text-slate-800">
-                                {typeof item.tm_score === 'number' && Number.isFinite(item.tm_score)
-                                  ? item.tm_score.toFixed(4)
-                                  : '—'}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono text-slate-800">
-                                {typeof item.alignment_length === 'number' && Number.isFinite(item.alignment_length)
-                                  ? `${item.alignment_length} AA`
-                                  : '—'}
-                              </td>
-                              <td
-                                className="py-2.5 px-3 text-right font-mono text-slate-800"
-                                title="Target-Normalized Sequence Identity: Identical aligned residue pairs / total target sequence length"
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {filteredItems.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="py-6 text-center text-xs text-slate-400">
+                            No candidates match the selected filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredItems.map((item) => {
+                          const isExpanded = expandedCandidateId === item.candidate_id;
+                          const detailId = `seval-detail-${item.candidate_id}`;
+                          return (
+                            <React.Fragment key={item.candidate_id}>
+                              <tr
+                                className={`transition-colors ${
+                                  isExpanded ? 'bg-cyan-950/25' : 'hover:bg-[#0e1a33]/80'
+                                }`}
                               >
-                                {typeof item.sequence_identity === 'number' && Number.isFinite(item.sequence_identity)
-                                  ? `${(item.sequence_identity * 100).toFixed(2)}%`
-                                  : '—'}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono text-slate-800">
-                                {typeof item.mean_plddt === 'number' && Number.isFinite(item.mean_plddt)
-                                  ? `${item.mean_plddt.toFixed(1)} / 100`
-                                  : '—'}
-                              </td>
-                            </tr>
-
-                            {/* Section D: Expandable Detail Row */}
-                            {isExpanded && (
-                              <tr className="bg-slate-50/50">
-                                <td colSpan={8} className="p-3 border-t border-slate-100">
-                                  <div className="space-y-2 text-[11px] text-slate-600 max-w-4xl">
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                      {item.target_chain_id && (
-                                        <div>
-                                          <span className="text-slate-400 block">Target Chain:</span>
-                                          <span className="font-mono text-slate-800">{item.target_chain_id}</span>
-                                        </div>
-                                      )}
-                                      {item.candidate_chain_id && (
-                                        <div>
-                                          <span className="text-slate-400 block">Candidate Chain:</span>
-                                          <span className="font-mono text-slate-800">{item.candidate_chain_id}</span>
-                                        </div>
-                                      )}
-                                      {item.d0_angstrom !== null && typeof item.d0_angstrom === 'number' && (
-                                        <div>
-                                          <span className="text-slate-400 block">Scaling Factor (d0):</span>
-                                          <span className="font-mono text-slate-800">{item.d0_angstrom.toFixed(3)} Å</span>
-                                        </div>
-                                      )}
-                                      {item.tm_score_type && (
-                                        <div>
-                                          <span className="text-slate-400 block">Score Type:</span>
-                                          <span className="font-mono text-slate-800">{item.tm_score_type}</span>
-                                        </div>
-                                      )}
-                                      {item.prediction_id && (
-                                        <div className="min-w-0">
-                                          <span className="text-slate-400 block truncate" title="Structure Prediction ID">Structure Prediction ID:</span>
-                                          <span
-                                            className="font-mono text-slate-800 truncate block cursor-pointer hover:text-indigo-600 transition-colors"
-                                            title={`${item.prediction_id} (click to copy)`}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              navigator.clipboard.writeText(item.prediction_id!);
-                                            }}
-                                          >
-                                            {item.prediction_id}
-                                          </span>
-                                        </div>
-                                      )}
-                                      {item.evaluation_id && (
-                                        <div className="min-w-0">
-                                          <span className="text-slate-400 block truncate" title="Evaluation Record ID">Evaluation Record ID:</span>
-                                          <span
-                                            className="font-mono text-slate-800 truncate block cursor-pointer hover:text-indigo-600 transition-colors"
-                                            title={`${item.evaluation_id} (click to copy)`}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              navigator.clipboard.writeText(item.evaluation_id!);
-                                            }}
-                                          >
-                                            {item.evaluation_id}
-                                          </span>
-                                        </div>
-                                      )}
-                                      {typeof item.target_coordinate_coverage === 'number' && (
-                                        <div>
-                                          <span className="text-slate-400 block" title="Target chain resolved C-alpha atoms divided by target chain sequence length">
-                                            Target Cα Availability:
-                                          </span>
-                                          <span className="font-mono text-slate-800">{(item.target_coordinate_coverage * 100).toFixed(1)}%</span>
-                                        </div>
-                                      )}
-                                      {typeof item.candidate_coordinate_coverage === 'number' && (
-                                        <div>
-                                          <span className="text-slate-400 block" title="Candidate resolved C-alpha atoms divided by candidate sequence length">
-                                            Candidate Cα Availability:
-                                          </span>
-                                          <span className="font-mono text-slate-800">{(item.candidate_coordinate_coverage * 100).toFixed(1)}%</span>
-                                        </div>
-                                      )}
-                                      {typeof item.target_alignment_coverage === 'number' && (
-                                        <div>
-                                          <span className="text-slate-400 block" title="Mutually aligned C-alpha residue pairs divided by target sequence length">
-                                            Target Alignment Coverage:
-                                          </span>
-                                          <span className="font-mono text-slate-800">{(item.target_alignment_coverage * 100).toFixed(1)}%</span>
-                                        </div>
-                                      )}
-                                      {typeof item.candidate_alignment_coverage === 'number' && (
-                                        <div>
-                                          <span className="text-slate-400 block" title="Mutually aligned C-alpha residue pairs divided by candidate sequence length">
-                                            Candidate Alignment Coverage:
-                                          </span>
-                                          <span className="font-mono text-slate-800">{(item.candidate_alignment_coverage * 100).toFixed(1)}%</span>
-                                        </div>
-                                      )}
-                                      {typeof item.sequence_identity === 'number' && (
-                                        <div>
-                                          <span
-                                            className="text-slate-400 block"
-                                            title="Identical aligned residue pairs divided by total target sequence length"
-                                          >
-                                            Target-Normalized Seq Identity:
-                                          </span>
-                                          <span className="font-mono text-slate-800">
-                                            {(item.sequence_identity * 100).toFixed(1)}%
-                                          </span>
-                                        </div>
-                                      )}
-                                      {typeof (item.aligned_pair_identity ?? (
-                                        (typeof item.sequence_identity === 'number' && typeof item.target_alignment_coverage === 'number' && item.target_alignment_coverage > 0)
-                                          ? Math.round((item.sequence_identity / item.target_alignment_coverage) * 10000) / 10000
-                                          : null
-                                      )) === 'number' && (
-                                        <div>
-                                          <span
-                                            className="text-slate-400 block"
-                                            title="Identical aligned residue pairs divided by valid alignment length"
-                                          >
-                                            Aligned-Pair Identity:
-                                          </span>
-                                          <span className="font-mono text-slate-800">
-                                            {(((item.aligned_pair_identity ?? (item.sequence_identity! / item.target_alignment_coverage!))) * 100).toFixed(1)}%
-                                          </span>
-                                        </div>
-                                      )}
-                                      {item.evaluated_at && (
-                                        <div>
-                                          <span className="text-slate-400 block">Evaluation Timestamp:</span>
-                                          <span className="font-mono text-slate-800">{item.evaluated_at}</span>
-                                        </div>
-                                      )}
-                                    </div>
-
-                                    {/* Skip Reason */}
-                                    {item.skip_reason && (
-                                      <div className="p-2 rounded bg-amber-50/70 border border-amber-200 text-amber-900 mt-1">
-                                        <strong>Skip Justification:</strong> {item.skip_reason}
-                                      </div>
+                                <td className="px-3 py-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleExpandCandidate(item.candidate_id)}
+                                    aria-expanded={isExpanded}
+                                    aria-controls={detailId}
+                                    aria-label={`${
+                                      isExpanded ? 'Collapse' : 'Expand'
+                                    } alignment diagnostics for ${item.candidate_id}`}
+                                    className="inline-flex min-h-[30px] items-center gap-1 rounded border border-slate-700 bg-[#0b1426] px-2 py-1 text-[11px] font-medium text-cyan-200 hover:border-cyan-500/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                    ) : (
+                                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                                     )}
-
-                                    {/* Error Message */}
-                                    {item.error_message && (
-                                      <div className="p-2 rounded bg-rose-50 border border-rose-200 text-rose-900 mt-1">
-                                        <strong>Alignment / Superposition Error:</strong> {item.error_message}
-                                      </div>
-                                    )}
-
-                                    {/* Comparison Warnings */}
-                                    {item.comparison_warnings && item.comparison_warnings.length > 0 && (
-                                      <div className="p-2 rounded bg-slate-100 border border-slate-200 text-slate-700 mt-1 space-y-1">
-                                        <div className="font-semibold text-slate-800 flex items-center gap-1">
-                                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                                          Methodological Warnings:
-                                        </div>
-                                        <ul className="list-disc list-inside space-y-0.5 text-slate-600">
-                                          {item.comparison_warnings.map((warn, wIdx) => (
-                                            <li key={wIdx} className="leading-relaxed">
-                                              {warn}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    )}
-                                  </div>
+                                    <span>{isExpanded ? 'Hide' : 'Details'}</span>
+                                  </button>
+                                </td>
+                                <td className="px-3 py-2.5 font-mono font-semibold text-cyan-200">
+                                  {item.candidate_id}
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${getItemBadgeClass(
+                                      item.status
+                                    )}`}
+                                  >
+                                    {item.status.replace('_', ' ')}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono text-white">
+                                  {typeof item.aligned_rmsd === 'number' &&
+                                  Number.isFinite(item.aligned_rmsd)
+                                    ? `${item.aligned_rmsd.toFixed(4)} Å`
+                                    : '—'}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono font-semibold text-cyan-200">
+                                  {typeof item.tm_score === 'number' &&
+                                  Number.isFinite(item.tm_score)
+                                    ? item.tm_score.toFixed(4)
+                                    : '—'}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono text-slate-200">
+                                  {typeof item.alignment_length === 'number' &&
+                                  Number.isFinite(item.alignment_length)
+                                    ? `${item.alignment_length} pairs`
+                                    : '—'}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono text-teal-200">
+                                  {renderCoverageMetric(item.target_alignment_coverage)}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono text-teal-200">
+                                  {renderCoverageMetric(item.candidate_alignment_coverage)}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono text-white">
+                                  {typeof item.mean_plddt === 'number' &&
+                                  Number.isFinite(item.mean_plddt)
+                                    ? `${item.mean_plddt.toFixed(1)} / 100`
+                                    : '—'}
                                 </td>
                               </tr>
+                              {isExpanded && (
+                                <tr id={detailId} className="bg-[#040914]/90">
+                                  <td colSpan={9} className="p-4">
+                                    {renderDetailPanel(item)}
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Cards */}
+                <div className="divide-y divide-slate-800 md:hidden">
+                  {filteredItems.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-400">
+                      No candidates match the selected filter.
+                    </p>
+                  ) : (
+                    filteredItems.map((item) => {
+                      const isExpanded = expandedCandidateId === item.candidate_id;
+                      const detailId = `seval-mob-${item.candidate_id}`;
+                      return (
+                        <div key={item.candidate_id} className="p-3.5 space-y-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-cyan-200">
+                              {item.candidate_id}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${getItemBadgeClass(
+                                item.status
+                              )}`}
+                            >
+                              {item.status.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div>
+                              <span className="text-slate-400">Cα RMSD:</span>{' '}
+                              <span className="font-mono text-white">
+                                {typeof item.aligned_rmsd === 'number'
+                                  ? `${item.aligned_rmsd.toFixed(4)} Å`
+                                  : '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">TM-like:</span>{' '}
+                              <span className="font-mono text-cyan-200">
+                                {typeof item.tm_score === 'number'
+                                  ? item.tm_score.toFixed(4)
+                                  : '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">pLDDT [0–100]:</span>{' '}
+                              <span className="font-mono text-white">
+                                {typeof item.mean_plddt === 'number'
+                                  ? `${item.mean_plddt.toFixed(1)}`
+                                  : '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">Pairs:</span>{' '}
+                              <span className="font-mono text-slate-200">
+                                {item.alignment_length ?? '—'}
+                              </span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandCandidate(item.candidate_id)}
+                            aria-expanded={isExpanded}
+                            aria-controls={detailId}
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded border border-slate-700 bg-[#0b1426] px-2.5 py-1 text-[11px] font-medium text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
-                          </React.Fragment>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                            <span>{isExpanded ? 'Hide Diagnostics' : 'Inspect Diagnostics'}</span>
+                          </button>
+                          {isExpanded && (
+                            <div id={detailId} className="border-t border-slate-800 pt-2.5">
+                              {renderDetailPanel(item)}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
-            </div>
             )}
 
-            {/* Section E: Metric Explanations & Global Scientific Safeguard */}
-            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70 space-y-3 text-xs">
-              <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                <Info className="h-4 w-4 text-blue-600" />
-                <span>Metric Definitions & Scientific Interpretation</span>
+            {/* Scientific Metric Definitions */}
+            <div className="rounded-xl border border-slate-800 bg-[#070e1d] p-4 text-xs space-y-3">
+              <div className="flex items-center gap-1.5 font-semibold text-white">
+                <Info className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                <span>Metric Definitions &amp; Methodological Boundaries</span>
               </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] text-slate-600">
-                <div className="p-2 rounded bg-white border border-slate-200">
-                  <div className="font-semibold text-slate-800">C-alpha RMSD (Å)</div>
-                  <p className="mt-0.5 text-slate-500 leading-relaxed">
-                    Measures the average geometric deviation between corresponding C-alpha atoms after optimal Kabsch rigid-body superposition. Lower values indicate closer coordinate agreement.
+              <div className="grid grid-cols-1 gap-3 text-[11px] text-slate-300 md:grid-cols-2">
+                <div className="rounded-lg border border-slate-800 bg-[#040914] p-3">
+                  <div className="font-semibold text-cyan-200">Cα RMSD (Å)</div>
+                  <p className="mt-1 leading-relaxed text-slate-300">
+                    Root-mean-square deviation across mutually resolved Cα pairs after single
+                    optimal Kabsch superposition (precision: 4 decimal places). Lower indicates closer
+                    backbone geometry; excluded from Pareto optimization objectives.
                   </p>
                 </div>
-
-                <div className="p-2 rounded bg-white border border-slate-200">
-                  <div className="font-semibold text-slate-800">Fixed-Alignment TM-like Score</div>
-                  <p className="mt-0.5 text-slate-500 leading-relaxed">
-                    Calculates a TM-like score across fixed sequence-aligned residue pairs after Kabsch superposition, normalized by target sequence length (L_target). It is NOT standard TM-align (Zhang &amp; Skolnick 2005).
+                <div className="rounded-lg border border-slate-800 bg-[#040914] p-3">
+                  <div className="font-semibold text-cyan-200">Fixed-Alignment TM-like Score</div>
+                  <p className="mt-1 leading-relaxed text-slate-300">
+                    Computes the Zhang–Skolnick formula over fixed global sequence alignment pairs
+                    normalized by target chain length (4 decimals). It is NOT iterative structural
+                    TM-align, so generic TM-align literature cutoffs should not be treated as
+                    biological thresholds.
                   </p>
                 </div>
-
-                <div className="p-2 rounded bg-white border border-slate-200">
-                  <div className="font-semibold text-slate-800">Alignment Length &amp; Sequence Identity</div>
-                  <p className="mt-0.5 text-slate-500 leading-relaxed">
-                    <strong>Alignment Length:</strong> Mutually resolved C-alpha residue pairs evaluated.
-                    <br />
-                    <strong>Target-Normalized Seq Identity:</strong> Identical aligned residue pairs divided by total target sequence length (identity_count / L_target).
-                    <br />
-                    <strong>Aligned-Pair Identity:</strong> Identical aligned residue pairs divided by alignment length (identity_count / alignment_length).
+                <div className="rounded-lg border border-slate-800 bg-[#040914] p-3">
+                  <div className="font-semibold text-teal-200">Mean pLDDT [0–100]</div>
+                  <p className="mt-1 leading-relaxed text-slate-300">
+                    Average per-residue ESMFold prediction confidence (1 decimal). It is a
+                    computational neural confidence score—not an experimental crystallographic
+                    B-factor.
                   </p>
                 </div>
-
-                <div className="p-2 rounded bg-white border border-slate-200">
-                  <div className="font-semibold text-slate-800">Mean pLDDT (0–100)</div>
-                  <p className="mt-0.5 text-slate-500 leading-relaxed">
-                    Average predicted Local Distance Difference Test confidence extracted from ESMFold structure output. It is a computational confidence estimate, not experimental validation.
-                  </p>
-                </div>
-
-                <div className="p-2 rounded bg-white border border-slate-200 md:col-span-2">
-                  <div className="font-semibold text-slate-800">Cα Coordinate Availability vs Alignment Coverage</div>
-                  <p className="mt-0.5 text-slate-500 leading-relaxed">
-                    <strong>Cα Availability:</strong> Proportion of residues in each sequence possessing valid C-alpha 3D coordinates.
-                    <span className="mx-1.5 text-slate-300">|</span>
-                    <strong>Alignment Coverage:</strong> Mutually aligned coordinate pairs divided by the respective sequence length (aligned pairs / sequence length).
+                <div className="rounded-lg border border-slate-800 bg-[#040914] p-3">
+                  <div className="font-semibold text-teal-200">
+                    Target &amp; Candidate Alignment Coverage (%)
+                  </div>
+                  <p className="mt-1 leading-relaxed text-slate-300">
+                    Aligned valid Cα pairs divided by target chain length and candidate sequence
+                    length respectively. Note: Pareto ranking Profile B/C eligibility separately
+                    enforces coverage and cryptographic provenance checks.
                   </p>
                 </div>
               </div>
-
-              <div className="flex items-start gap-2 pt-2 border-t border-slate-200/80 text-[11px] text-slate-700">
-                <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                <p className="leading-relaxed">
-                  <strong>Global Scientific Disclaimer:</strong> All structural evaluation metrics are computational comparisons between an ESMFold-predicted candidate structure and the supplied target structure. They do not establish experimental structural validity, biological activity, or experimental stability.
-                </p>
+              <div className="flex items-start gap-2 border-t border-slate-800 pt-2.5 text-[11px] text-slate-300">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                <span>
+                  <strong className="text-white">Global Scientific Disclaimer:</strong> All displayed
+                  metrics compare predicted 3D coordinates against the supplied target coordinates.
+                  They are computational indicators, not experimental proof of folding, binding, or
+                  activity.
+                </span>
               </div>
             </div>
           </div>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 };
 

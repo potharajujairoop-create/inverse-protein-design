@@ -29,12 +29,14 @@ import {
 } from '@/config/rankingProfiles';
 import WhyOptimalModal, { type WhyOptimalCandidateContext } from './WhyOptimalModal';
 import { getDirectionBadgeMeta } from './paretoTransparencyUtils';
+import { useCopyFeedback } from '@/features/candidates/useCopyFeedback';
 
 export interface ParetoFrontTableProps {
   candidates: RankingCandidateOutput[];
   generationId?: string;
   profileId?: string;
   rankingData?: ParetoRankingResponse | null;
+  surface?: 'light' | 'dark';
 }
 
 export type RegisteredObjectiveKey =
@@ -165,11 +167,13 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
   generationId,
   profileId,
   rankingData,
+  surface = 'dark',
 }) => {
   const [selectedFront, setSelectedFront] = useState<number | 'all'>('all');
   const [expandedCandidates, setExpandedCandidates] = useState<Set<string>>(new Set());
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copyText, getStatus } = useCopyFeedback(2000);
   const [whyOptimalTarget, setWhyOptimalTarget] = useState<WhyOptimalCandidateContext | null>(null);
+  const isDark = surface === 'dark';
 
   // Sorting state
   const [sortField, setSortField] = useState<SortField>('default');
@@ -263,19 +267,17 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
   };
 
   const handleCopy = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+    void copyText(id, text);
   };
 
   if (!profile) {
     return (
-      <Card className="border-amber-300 bg-amber-50/90 text-amber-950 shadow-xs mb-6 p-4">
-        <div className="flex items-center gap-2 font-semibold text-amber-900 text-sm">
-          <AlertCircle className="h-4 w-4 text-amber-600" />
+      <Card className="border-amber-500/40 bg-amber-950/25 text-amber-100 shadow-lg mb-6 p-4">
+        <div className="flex items-center gap-2 font-semibold text-amber-200 text-sm">
+          <AlertCircle className="h-4 w-4 text-amber-400" aria-hidden="true" />
           Invalid Ranking Profile
         </div>
-        <p className="text-xs text-amber-800 mt-1">
+        <p className="text-xs text-amber-100/85 mt-1">
           The ranking profile "{effectiveProfileId}" is not recognized in the profile registry. Unable to determine table columns.
         </p>
       </Card>
@@ -287,53 +289,64 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
   }
 
   return (
-    <Card className="border-slate-200 shadow-xs mb-6">
-      <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <Card className="border-slate-800/90 bg-[#0b1426] text-slate-100 shadow-lg mb-6">
+      <CardHeader className="pb-3 border-b border-slate-800 bg-[#070e1d]">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
-            <CardTitle className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <ListOrdered className="h-4 w-4 text-indigo-600" />
+            <CardTitle className="text-sm font-semibold text-white flex items-center gap-2">
+              <ListOrdered className="h-4 w-4 text-cyan-400" aria-hidden="true" />
               Pareto Ranked Candidates
             </CardTitle>
-            <CardDescription className="text-xs text-slate-500 mt-0.5">
+            <CardDescription className="text-xs text-slate-400 mt-0.5">
               Deterministic canonical ordering: Front 1 (non-dominated), Front 2, etc. {profile.name} objectives: {objectives.map((o) => o.display_name).join(', ')}.
             </CardDescription>
           </div>
 
           {/* Front Filter Tabs & Sort Controls */}
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-[11px] text-slate-500 mr-1">Filter Front:</span>
+            <span className="text-[11px] text-slate-400 mr-1">Filter Front:</span>
             <Button
               size="sm"
-              variant={selectedFront === 'all' ? 'navy' : 'outline'}
+              variant="outline"
               onClick={() => setSelectedFront('all')}
-              className="h-7 px-2.5 text-xs"
+              className={`h-7 px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                selectedFront === 'all'
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/20'
+                  : 'border-slate-700 bg-[#040914] text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
             >
               All ({eligibleCandidates.length})
             </Button>
-            {availableFronts.map((f) => (
-              <Button
-                key={f}
-                size="sm"
-                variant={selectedFront === f ? (f === 1 ? 'default' : 'secondary') : 'outline'}
-                onClick={() => setSelectedFront(f)}
-                className={`h-7 px-2 text-xs font-mono ${
-                  f === 1 && selectedFront === f ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : ''
-                }`}
-              >
-                Front {f} ({frontMap.get(f)?.length || 0})
-              </Button>
-            ))}
+            {availableFronts.map((f) => {
+              const isActive = selectedFront === f;
+              return (
+                <Button
+                  key={f}
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelectedFront(f)}
+                  className={`h-7 px-2 text-xs font-mono focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                    isActive
+                      ? f === 1
+                        ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/25'
+                        : 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/20'
+                      : 'border-slate-700 bg-[#040914] text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  Front {f} ({frontMap.get(f)?.length || 0})
+                </Button>
+              );
+            })}
 
             {sortField !== 'default' && (
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={resetSort}
-                className="h-7 px-2 text-xs text-slate-500 hover:text-slate-800 gap-1 ml-1"
+                className="h-7 px-2 text-xs text-slate-300 hover:text-white hover:bg-slate-800 gap-1 ml-1 focus-visible:ring-2 focus-visible:ring-cyan-400"
                 title="Reset to canonical Pareto front order"
               >
-                <RotateCcw className="h-3 w-3" />
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 Reset Sort
               </Button>
             )}
@@ -345,90 +358,100 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/75 text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
-                <th className="py-2.5 px-3 w-8"></th>
-                <th className="py-2.5 px-3">Front</th>
-                <th className="py-2.5 px-3">Candidate ID</th>
-                <th className="py-2.5 px-3">Length</th>
+              <tr className="border-b border-slate-800 bg-[#070e1d]/90 text-[10px] font-semibold text-slate-300 uppercase tracking-wider">
+                <th className="py-2.5 px-2 w-8"><span className="sr-only">Expand row</span></th>
+                <th className="py-2.5 px-2.5 whitespace-nowrap">Front</th>
+                <th className="py-2.5 px-2.5 whitespace-nowrap">Candidate ID</th>
+                <th className="py-2.5 px-2 whitespace-nowrap">Len</th>
                 {/* Dynamic Profile Objective Column Headers */}
                 {objectives.map((obj) => {
                   const objKey = obj.name as RegisteredObjectiveKey;
                   const isSorted = sortField === objKey;
-                  const dirMeta = getDirectionBadgeMeta(obj.direction);
+                  const dirMeta = getDirectionBadgeMeta(obj.direction, surface);
                   return (
-                    <th key={obj.name} className="py-2.5 px-3 text-right">
+                    <th key={obj.name} className="py-2.5 px-2.5 text-right">
                       <button
                         type="button"
                         onClick={() => handleSort(objKey)}
-                        className="inline-flex items-center gap-1 hover:text-slate-900 focus:outline-hidden font-semibold ml-auto"
+                        className="inline-flex items-center justify-end gap-1 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded px-1 py-0.5 font-semibold ml-auto text-right leading-tight"
                         title={getObjectiveColumnTooltip(obj)}
                       >
                         <span>{getObjectiveColumnLabel(obj)}</span>
-                        <span className="text-[9px] font-mono text-emerald-700 normal-case">
+                        <span
+                          className={`text-[9px] font-mono normal-case shrink-0 ${
+                            obj.direction === 'minimize' ? 'text-amber-300' : 'text-emerald-300'
+                          }`}
+                        >
                           ({dirMeta.symbol})
                         </span>
                         {isSorted ? (
                           sortDirection === 'desc' ? (
-                            <ArrowDown className="h-3 w-3 text-indigo-600" />
+                            <ArrowDown className="h-3 w-3 text-cyan-300 shrink-0" aria-hidden="true" />
                           ) : (
-                            <ArrowUp className="h-3 w-3 text-indigo-600" />
+                            <ArrowUp className="h-3 w-3 text-cyan-300 shrink-0" aria-hidden="true" />
                           )
                         ) : (
-                          <ArrowUpDown className="h-3 w-3 text-slate-400" />
+                          <ArrowUpDown className="h-3 w-3 text-slate-500 shrink-0" aria-hidden="true" />
                         )}
                       </button>
                     </th>
                   );
                 })}
-                <th className="py-2.5 px-3">Occurrences</th>
-                <th className="py-2.5 px-3">Generators</th>
-                <th className="py-2.5 px-3">Detail / Explain</th>
+                <th className="py-2.5 px-2.5 whitespace-nowrap">Occ</th>
+                <th className="py-2.5 px-2.5 whitespace-nowrap">Generators</th>
+                <th className="py-2.5 px-2.5 whitespace-nowrap">Detail / Explain</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-slate-800/80">
               {displayedCandidates.map((candidate) => {
                 const isExpanded = expandedCandidates.has(candidate.candidate_id);
                 const isOptimal = candidate.pareto_rank === 1;
+                const idCopyStatus = getStatus(candidate.candidate_id);
+                const seqCopyStatus = getStatus(`seq-${candidate.candidate_id}`);
 
                 return (
                   <React.Fragment key={candidate.candidate_id}>
                     <tr
-                      className={`hover:bg-slate-50/80 transition-colors ${
-                        isOptimal ? 'bg-emerald-50/20' : ''
+                      className={`hover:bg-slate-800/40 transition-colors ${
+                        isOptimal ? 'bg-emerald-950/15' : ''
                       }`}
                     >
-                      <td className="py-2 px-3 text-center">
+                      <td className="py-2 px-2 text-center">
                         <button
                           type="button"
+                          aria-expanded={isExpanded}
+                          aria-label={`Toggle details for ${candidate.candidate_id}`}
                           onClick={() => toggleExpand(candidate.candidate_id)}
-                          className="text-slate-400 hover:text-slate-700 p-0.5 rounded"
+                          className="text-slate-400 hover:text-cyan-200 p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                           title="Toggle sequence and occurrence details"
                         >
                           {isExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5" />
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                           ) : (
-                            <ChevronRight className="h-3.5 w-3.5" />
+                            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
                         </button>
                       </td>
 
-                      <td className="py-2 px-3 whitespace-nowrap">
+                      <td className="py-2 px-2.5 whitespace-nowrap">
                         <Badge
                           variant={isOptimal ? 'success' : 'outline'}
                           className={`font-mono text-[10px] ${
-                            isOptimal ? 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold' : ''
+                            isOptimal
+                              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45 font-bold'
+                              : 'border-slate-700 bg-slate-900 text-slate-200'
                           }`}
                         >
                           {isOptimal ? 'Front 1 (Optimal)' : `Front ${candidate.pareto_rank}`}
                         </Badge>
                       </td>
 
-                      <td className="py-2 px-3 font-mono font-medium text-slate-900 whitespace-nowrap">
+                      <td className="py-2 px-2.5 font-mono font-medium text-slate-100 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           {generationId ? (
                             <Link
                               to={buildCandidateExplorerUrl(candidate.candidate_id)}
-                              className="text-indigo-600 hover:text-indigo-800 hover:underline"
+                              className="text-cyan-300 hover:text-cyan-200 hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                               title={`View in Candidate Explorer: ${candidate.candidate_id}`}
                             >
                               {candidate.candidate_id.length > 22
@@ -445,19 +468,22 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                           <button
                             type="button"
                             onClick={() => handleCopy(candidate.candidate_id, candidate.candidate_id)}
-                            className="text-slate-400 hover:text-slate-600"
+                            aria-label={`Copy candidate ID ${candidate.candidate_id}`}
+                            className="inline-flex items-center gap-1 rounded p-0.5 text-slate-400 hover:text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                             title="Copy Candidate ID"
                           >
-                            {copiedId === candidate.candidate_id ? (
-                              <Check className="h-3 w-3 text-emerald-600" />
+                            {idCopyStatus === 'copied' ? (
+                              <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                            ) : idCopyStatus === 'error' ? (
+                              <AlertCircle className="h-3 w-3 text-rose-400" aria-hidden="true" />
                             ) : (
-                              <Copy className="h-3 w-3" />
+                              <Copy className="h-3 w-3" aria-hidden="true" />
                             )}
                           </button>
                         </div>
                       </td>
 
-                      <td className="py-2 px-3 text-slate-600 font-mono">
+                      <td className="py-2 px-2 text-slate-300 font-mono whitespace-nowrap">
                         {candidate.sequence_length} aa
                       </td>
 
@@ -468,30 +494,33 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                         return (
                           <td
                             key={obj.name}
-                            className="py-2 px-3 text-right font-mono font-semibold text-slate-800"
+                            className="py-2 px-2.5 text-right font-mono font-semibold text-white whitespace-nowrap"
                           >
                             {formatted}
                           </td>
                         );
                       })}
 
-                      <td className="py-2 px-3 whitespace-nowrap">
+                      <td className="py-2 px-2.5 whitespace-nowrap">
                         {candidate.is_duplicate ? (
-                          <Badge variant="info" className="text-[10px] font-mono">
+                          <Badge
+                            variant="info"
+                            className="text-[10px] font-mono border border-cyan-500/40 bg-cyan-500/15 text-cyan-200"
+                          >
                             {candidate.occurrence_count}x Duplicate
                           </Badge>
                         ) : (
-                          <span className="text-[11px] text-slate-500 font-mono">1x</span>
+                          <span className="text-[11px] text-slate-400 font-mono">1x</span>
                         )}
                       </td>
 
-                      <td className="py-2 px-3">
+                      <td className="py-2 px-2.5">
                         <div className="flex flex-wrap gap-1">
                           {candidate.source_models.map((model) => (
                             <Badge
                               key={model}
                               variant="outline"
-                              className="text-[10px] px-1.5 py-0 border-slate-200 text-slate-600"
+                              className="text-[10px] px-1.5 py-0 border-slate-700 bg-[#040914] text-slate-200 whitespace-nowrap"
                             >
                               {model}
                             </Badge>
@@ -499,7 +528,7 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-2 px-3 whitespace-nowrap">
+                      <td className="py-2 px-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           {isOptimal && (
                             <Button
@@ -520,25 +549,25 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                                   rawObjectives: candidate.raw_objectives,
                                 })
                               }
-                              className="h-6 px-2 text-[10px] gap-1 border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                              className="h-6 px-2 text-[10px] gap-1 border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 focus-visible:ring-2 focus-visible:ring-cyan-400"
                             >
-                              <Sparkles className="h-3 w-3" />
+                              <Sparkles className="h-3 w-3" aria-hidden="true" />
                               Why Optimal?
                             </Button>
                           )}
                           {generationId ? (
                             <Link
                               to={buildCandidateExplorerUrl(candidate.candidate_id)}
-                              className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:text-indigo-800 font-medium"
+                              className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 font-medium rounded px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                               title={`View ${candidate.candidate_id} in Candidate Explorer`}
                             >
                               Explorer
-                              <ExternalLink className="h-3 w-3" />
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
                             </Link>
                           ) : (
                             <div className="flex items-center gap-1">
-                              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                              <span className="text-[11px] text-emerald-700 font-medium">Verified</span>
+                              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                              <span className="text-[11px] text-emerald-300 font-medium">Verified</span>
                             </div>
                           )}
                         </div>
@@ -547,77 +576,83 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
 
                     {/* Expandable Sequence and Detail Row */}
                     {isExpanded && (
-                      <tr className="bg-slate-50/60 border-b border-slate-200">
-                        <td colSpan={7 + objectives.length} className="py-3 px-6 space-y-3">
+                      <tr className="bg-[#070e1d] border-b border-slate-800">
+                        <td colSpan={7 + objectives.length} className="py-3.5 px-5 space-y-3">
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                             {/* Sequence Box */}
                             <div>
-                              <div className="flex items-center justify-between mb-1 text-[11px] font-semibold text-slate-700">
-                                <span className="flex items-center gap-1">
-                                  <Dna className="h-3.5 w-3.5 text-indigo-600" />
+                              <div className="flex items-center justify-between mb-1.5 text-[11px] font-semibold text-slate-200">
+                                <span className="flex items-center gap-1.5">
+                                  <Dna className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
                                   Amino Acid Sequence ({candidate.sequence_length} residues):
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => handleCopy(candidate.sequence, `seq-${candidate.candidate_id}`)}
-                                  className="text-indigo-600 hover:text-indigo-800 flex items-center gap-1 text-[11px]"
+                                  className="text-cyan-300 hover:text-cyan-200 flex items-center gap-1 text-[11px] rounded px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                                 >
-                                  {copiedId === `seq-${candidate.candidate_id}` ? (
+                                  {seqCopyStatus === 'copied' ? (
                                     <>
-                                      <Check className="h-3 w-3 text-emerald-600" />
-                                      Copied
+                                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                      <span className="text-emerald-300">Copied</span>
+                                    </>
+                                  ) : seqCopyStatus === 'error' ? (
+                                    <>
+                                      <AlertCircle className="h-3 w-3 text-rose-400" aria-hidden="true" />
+                                      <span className="text-rose-300">Copy failed</span>
                                     </>
                                   ) : (
                                     <>
-                                      <Copy className="h-3 w-3" />
-                                      Copy Sequence
+                                      <Copy className="h-3 w-3" aria-hidden="true" />
+                                      <span>Copy Sequence</span>
                                     </>
                                   )}
                                 </button>
                               </div>
-                              <pre className="p-2.5 rounded bg-white border border-slate-200 text-[11px] font-mono text-slate-800 break-all whitespace-pre-wrap select-all max-h-24 overflow-y-auto">
+                              <pre className="p-2.5 rounded-lg bg-[#040914] border border-slate-800 text-[11px] font-mono text-slate-100 break-all whitespace-pre-wrap select-all max-h-24 overflow-y-auto">
                                 {candidate.sequence}
                               </pre>
-                              <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                              <div className="text-[10px] text-slate-400 mt-1 font-mono break-all">
                                 SHA-256: {candidate.sequence_sha256}
                               </div>
                             </div>
 
                             {/* Property & Provenance Details */}
                             <div className="space-y-2">
-                              <div className="text-[11px] font-semibold text-slate-700 mb-1 flex items-center justify-between">
-                                <span className="flex items-center gap-1">
-                                  <Layers className="h-3.5 w-3.5 text-indigo-600" />
-                                  Objective & Provenance Attributes:
+                              <div className="text-[11px] font-semibold text-slate-200 mb-1 flex items-center justify-between">
+                                <span className="flex items-center gap-1.5">
+                                  <Layers className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                                  Objective &amp; Provenance Attributes:
                                 </span>
                                 {generationId && (
                                   <Link
                                     to={buildCandidateExplorerUrl(candidate.candidate_id)}
-                                    className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:text-indigo-800"
+                                    className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 rounded px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                                     title={`View candidate ${candidate.candidate_id} in Candidate Explorer`}
                                   >
                                     View in Explorer
-                                    <ExternalLink className="h-3 w-3" />
+                                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
                                   </Link>
                                 )}
                               </div>
 
-                              <div className="p-2.5 rounded bg-white border border-slate-200 text-[11px] space-y-1.5">
-                                <div className={`grid grid-cols-1 ${objectives.length > 1 ? 'sm:grid-cols-2' : ''} gap-2 pb-1.5 border-b border-slate-100`}>
+                              <div className="p-3 rounded-lg bg-[#040914] border border-slate-800 text-[11px] space-y-2">
+                                <div className={`grid grid-cols-1 ${objectives.length > 1 ? 'sm:grid-cols-2' : ''} gap-2.5 pb-2 border-b border-slate-800`}>
                                   {objectives.map((obj) => {
                                     const rawVal = candidate.raw_objectives?.[obj.name];
                                     const formatted = formatObjectiveValue(rawVal, obj.name);
+                                    const dirWord = obj.direction === 'minimize' ? 'Minimize' : 'Maximize';
                                     return (
                                       <div key={obj.name}>
                                         <span className="text-slate-400 block text-[10px]">{obj.display_name}:</span>
-                                        <span className="font-mono font-semibold text-slate-800">
+                                        <span className="font-mono font-semibold text-white">
                                           {formatted}
                                         </span>
                                         <span className="text-[9px] text-slate-400 block">
-                                          {obj.name === 'solubility' && 'NetSolP v1.0 (Maximize)'}
-                                          {obj.name === 'melting_temperature' && 'TmProt ESM-1b (Maximize)'}
-                                          {obj.name === 'mean_plddt' && 'ESMFold C-alpha B-factors (Maximize)'}
-                                          {obj.name === 'fixed_alignment_tm_score' && 'Kabsch Superposition (Maximize)'}
+                                          {obj.name === 'solubility' && `NetSolP v1.0 (${dirWord})`}
+                                          {obj.name === 'melting_temperature' && `TmProt ESM-1b (${dirWord})`}
+                                          {obj.name === 'mean_plddt' && `ESMFold C-alpha B-factors (${dirWord})`}
+                                          {obj.name === 'fixed_alignment_tm_score' && `Kabsch Superposition (${dirWord})`}
                                         </span>
                                       </div>
                                     );
@@ -626,7 +661,7 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
 
                                 <div className="pt-0.5">
                                   <span className="text-slate-400 block text-[10px]">Pareto Front Assignment:</span>
-                                  <span className="font-medium text-slate-800">
+                                  <span className="font-medium text-slate-100">
                                     {isOptimal
                                       ? 'Front 1 — Non-dominated Pareto optimal trade-off'
                                       : `Front ${candidate.pareto_rank} — Dominated by superior fronts`}
@@ -634,15 +669,15 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                                 </div>
 
                                 {candidate.aggregated_candidate_ids.length > 0 && (
-                                  <div className="pt-1 border-t border-slate-100">
-                                    <span className="text-[10px] text-slate-400 block mb-0.5">
+                                  <div className="pt-1.5 border-t border-slate-800">
+                                    <span className="text-[10px] text-slate-400 block mb-1">
                                       Aggregated Occurrences ({candidate.occurrence_count}):
                                     </span>
                                     <div className="flex flex-wrap gap-1">
                                       {candidate.aggregated_candidate_ids.map((aggId) => (
                                         <code
                                           key={aggId}
-                                          className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]"
+                                          className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200 font-mono text-[10px]"
                                         >
                                           {aggId}
                                         </code>
@@ -653,10 +688,10 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
 
                                 {/* Auxiliary structural provenance (when exposed by response metadata for structural profiles) */}
                                 {(effectiveProfileId === 'profile_b_structural' || effectiveProfileId === 'profile_c_combined') && (
-                                  <div className="pt-1 border-t border-slate-100 text-[10px] text-slate-500 space-y-0.5">
+                                  <div className="pt-1.5 border-t border-slate-800 text-[10px] text-slate-400 space-y-0.5">
                                     <div>
                                       <span className="text-slate-400">Structural Evaluation Basis: </span>
-                                      <span>Full-length sequence alignment ({candidate.sequence_length} aa). Superposition evaluated via Kabsch algorithm.</span>
+                                      <span className="text-slate-200">Full-length sequence alignment ({candidate.sequence_length} aa). Superposition evaluated via Kabsch algorithm.</span>
                                     </div>
                                     {(() => {
                                       const structMeta =
@@ -670,7 +705,7 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                                         return (
                                           <div>
                                             <span className="text-slate-400">Auxiliary Coordinate Metric (C-alpha RMSD): </span>
-                                            <span className="font-mono text-slate-700">{rmsd.toFixed(3)} Å</span>
+                                            <span className="font-mono text-cyan-200">{rmsd.toFixed(3)} Å</span>
                                             <span className="text-slate-400 italic"> (descriptive metric only, not a Pareto objective)</span>
                                           </div>
                                         );
@@ -693,46 +728,46 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
         </div>
 
         {/* Dynamic Profile Objective Explanation Card */}
-        <div className="p-3 bg-slate-50/80 border-t border-slate-200 text-xs text-slate-600 space-y-1.5">
-          <div className="font-semibold text-slate-800 flex items-center gap-1.5 text-xs">
-            <Info className="h-3.5 w-3.5 text-indigo-600" />
-            {profile.name} Multi-Objective Ranking Definition & Scientific Principles:
+        <div className="p-3.5 bg-[#070e1d] border-t border-slate-800 text-xs text-slate-300 space-y-1.5">
+          <div className="font-semibold text-white flex items-center gap-1.5 text-xs">
+            <Info className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+            {profile.name} Multi-Objective Ranking Definition &amp; Scientific Principles:
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] text-slate-600 leading-relaxed">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px] text-slate-300 leading-relaxed">
             <div className="space-y-1">
               {effectiveProfileId === 'profile_a_biophysical' && (
                 <>
                   <div>
-                    <strong>1. NetSolP Aqueous Solubility:</strong> Maximized (range [0.0, 1.0]). Represents computational propensity for soluble expression in <em>E. coli</em>.
+                    <strong className="text-slate-100">1. NetSolP Aqueous Solubility:</strong> Maximized (range [0.0, 1.0]). Represents computational propensity for soluble expression in <em>E. coli</em>.
                   </div>
                   <div>
-                    <strong>2. TmProt Melting Temperature:</strong> Maximized in °C. Represents predicted thermal denaturation midpoint temperature.
+                    <strong className="text-slate-100">2. TmProt Melting Temperature:</strong> Maximized in °C. Represents predicted thermal denaturation midpoint temperature.
                   </div>
                 </>
               )}
               {effectiveProfileId === 'profile_b_structural' && (
                 <>
                   <div>
-                    <strong>1. ESMFold Mean pLDDT:</strong> Maximized (range [0.0, 100.0]). Mean predicted local distance difference test confidence score extracted from C-alpha atom B-factors (&gt;70 confident, &gt;90 very high confidence).
+                    <strong className="text-slate-100">1. ESMFold Mean pLDDT:</strong> Maximized (range [0.0, 100.0]). Mean predicted local distance difference test confidence score extracted from C-alpha atom B-factors (&gt;70 confident, &gt;90 very high confidence).
                   </div>
                   <div>
-                    <strong>2. Fixed-alignment TM-like Score:</strong> Maximized (range [0.0, 1.0]). Evaluated over fixed sequence-aligned residue pairs after Kabsch superposition against target structure. Strictly distinct from iterative dynamic-programming TM-align.
+                    <strong className="text-slate-100">2. Fixed-alignment TM-like Score:</strong> Maximized (range [0.0, 1.0]). Evaluated over fixed sequence-aligned residue pairs after Kabsch superposition against target structure. Strictly distinct from iterative dynamic-programming TM-align.
                   </div>
                 </>
               )}
               {effectiveProfileId === 'profile_c_combined' && (
                 <>
                   <div>
-                    <strong>1. NetSolP Solubility:</strong> Maximized [0.0, 1.0] propensity for soluble expression.
+                    <strong className="text-slate-100">1. NetSolP Solubility:</strong> Maximized [0.0, 1.0] propensity for soluble expression.
                   </div>
                   <div>
-                    <strong>2. TmProt Melting Temp:</strong> Maximized predicted denaturation midpoint in °C.
+                    <strong className="text-slate-100">2. TmProt Melting Temp:</strong> Maximized predicted denaturation midpoint in °C.
                   </div>
                   <div>
-                    <strong>3. ESMFold Mean pLDDT:</strong> Maximized [0.0, 100.0] structural prediction confidence.
+                    <strong className="text-slate-100">3. ESMFold Mean pLDDT:</strong> Maximized [0.0, 100.0] structural prediction confidence.
                   </div>
                   <div>
-                    <strong>4. Fixed-alignment TM-like Score:</strong> Maximized [0.0, 1.0] structural fidelity against target.
+                    <strong className="text-slate-100">4. Fixed-alignment TM-like Score:</strong> Maximized [0.0, 1.0] structural fidelity against target.
                   </div>
                 </>
               )}
@@ -741,25 +776,25 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
                 effectiveProfileId !== 'profile_c_combined' &&
                 objectives.map((obj, i) => (
                   <div key={obj.name}>
-                    <strong>{i + 1}. {obj.display_name}:</strong> {obj.description}
+                    <strong className="text-slate-100">{i + 1}. {obj.display_name}:</strong> {obj.description}
                   </div>
                 ))}
             </div>
             <div className="space-y-1">
               <div>
-                <strong>Non-Dominated Sorting (Deb's Algorithm):</strong> Identifies candidates with optimal trade-offs. Front 1 contains candidates not dominated by any other eligible candidate.
+                <strong className="text-slate-100">Deb&apos;s Fast Non-Dominated Sorting:</strong> Identifies candidates with optimal trade-offs without composite weighting or crowding distance. Front 1 contains candidates not dominated by any other eligible candidate.
               </div>
-              <div className="text-slate-500 italic">
-                <strong>Scientific Note:</strong> Values are genuine computational predictions, not wet-lab experimental validation.
-                {effectiveProfileId === 'profile_a_biophysical' && (
-                  ' Profile A evaluates strictly biophysical predictions without structural RMSD/TM-score.'
-                )}
-                {effectiveProfileId === 'profile_b_structural' && (
-                  ' Profile B evaluates structural quality predictions. Execution is disabled in production.'
-                )}
-                {effectiveProfileId === 'profile_c_combined' && (
-                  ' Profile C evaluates combined biophysical and structural quality predictions. Execution is disabled in production.'
-                )}
+              <div className="text-slate-400 italic">
+                <strong className="text-slate-200 not-italic">Scientific Note:</strong> Values are genuine computational predictions, not wet-lab experimental validation.{' '}
+                {effectiveProfileId === 'profile_a_biophysical' &&
+                  'Profile A evaluates strictly biophysical predictions without structural RMSD/TM-score.'}
+                {effectiveProfileId === 'profile_b_structural' &&
+                  'Profile B evaluates structural quality predictions across ESMFold confidence and fixed-alignment TM-like fold fidelity.'}
+                {effectiveProfileId === 'profile_c_combined' &&
+                  'Profile C evaluates combined biophysical and structural quality predictions simultaneously across four dimensions.'}{' '}
+                {profile.is_production_ready
+                  ? 'Execution is enabled (production-ready profile).'
+                  : 'Execution is disabled because this profile is not marked production-ready.'}
               </div>
             </div>
           </div>
@@ -774,6 +809,7 @@ export const ParetoFrontTable: React.FC<ParetoFrontTableProps> = ({
         candidate={whyOptimalTarget}
         rankingData={rankingData}
         selectedProfileId={effectiveProfileId}
+        surface={isDark ? 'dark' : 'light'}
       />
     </Card>
   );

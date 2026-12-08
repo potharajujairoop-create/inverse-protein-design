@@ -1,11 +1,7 @@
-import React, { useState, useRef, DragEvent, ChangeEvent } from 'react';
+import React, { useState, useRef, useId, DragEvent, ChangeEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { uploadStructure } from '@/services/apiServices';
 import { StructureUploadResponse } from '@/types/api';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
-import { Badge } from '@/components/ui/Badge';
-import { Alert, AlertTitle, AlertDescription } from '@/components/ui/Alert';
 import { Upload, FileCode2, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 
 interface StructureUploadCardProps {
@@ -25,6 +21,7 @@ export const StructureUploadCard: React.FC<StructureUploadCardProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inputId = useId();
 
   const uploadMutation = useMutation({
     mutationFn: (file: File) => uploadStructure(file),
@@ -40,17 +37,19 @@ export const StructureUploadCard: React.FC<StructureUploadCardProps> = ({
   const validateAndSetFile = (file: File) => {
     setValidationError(null);
 
-    // Validate file extension strictly
     if (!file.name.toLowerCase().endsWith('.pdb')) {
-      setValidationError(`Invalid file extension: "${file.name}". Only standard coordinate files (.pdb) are supported.`);
+      setValidationError(
+        `Invalid file extension: "${file.name}". Only standard coordinate files (.pdb) are supported.`
+      );
       setSelectedFile(null);
       return false;
     }
 
-    // Validate file size limit
     if (file.size > MAX_FILE_SIZE_BYTES) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
-      setValidationError(`File size (${sizeMB} MB) exceeds the maximum allowed upload limit of 10 MB.`);
+      setValidationError(
+        `File size (${sizeMB} MB) exceeds the maximum allowed upload limit of 10 MB.`
+      );
       setSelectedFile(null);
       return false;
     }
@@ -65,10 +64,12 @@ export const StructureUploadCard: React.FC<StructureUploadCardProps> = ({
     return true;
   };
 
-  const handleDrag = (e: DragEvent<HTMLDivElement>) => {
+  const isBusy = disabled || uploadMutation.isPending;
+
+  const handleDrag = (e: DragEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    if (disabled || uploadMutation.isPending) return;
+    if (isBusy) return;
 
     if (e.type === 'dragenter' || e.type === 'dragover') {
       setDragActive(true);
@@ -77,16 +78,15 @@ export const StructureUploadCard: React.FC<StructureUploadCardProps> = ({
     }
   };
 
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+  const handleDrop = (e: DragEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (disabled || uploadMutation.isPending) return;
+    if (isBusy) return;
 
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
-      const isValid = validateAndSetFile(file);
-      if (isValid) {
+      if (validateAndSetFile(file)) {
         uploadMutation.mutate(file);
       }
     }
@@ -95,15 +95,15 @@ export const StructureUploadCard: React.FC<StructureUploadCardProps> = ({
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
-      const isValid = validateAndSetFile(file);
-      if (isValid) {
+      if (validateAndSetFile(file)) {
         uploadMutation.mutate(file);
       }
     }
   };
 
   const handleManualUploadClick = () => {
-    if (fileInputRef.current && !uploadMutation.isPending && !disabled) {
+    if (fileInputRef.current && !isBusy) {
+      fileInputRef.current.value = '';
       fileInputRef.current.click();
     }
   };
@@ -115,142 +115,166 @@ export const StructureUploadCard: React.FC<StructureUploadCardProps> = ({
   };
 
   return (
-    <Card className="border-slate-200 shadow-sm">
-      <CardHeader>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FileCode2 className="h-5 w-5 text-blue-600" />
-            <CardTitle className="text-base font-semibold">1. Upload Target PDB Structure</CardTitle>
+    <section
+      aria-labelledby="upload-card-title"
+      className="rounded-xl border border-slate-800/90 bg-[#0b1426]/95 p-5 sm:p-6 shadow-lg shadow-slate-950/35 space-y-4"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
+              <FileCode2 className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <h2 id="upload-card-title" className="text-base font-semibold text-white">
+              1. Upload Target PDB Structure
+            </h2>
           </div>
-          {currentStructure && (
-            <Badge variant="success" className="gap-1">
-              <CheckCircle2 className="h-3 w-3" />
-              Uploaded
-            </Badge>
+          <p className="text-xs text-slate-400">
+            Select or drag a coordinate PDB file (.pdb format, max 10 MB) representing the target protein backbone.
+          </p>
+        </div>
+
+        {currentStructure && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-200">
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Uploaded
+          </span>
+        )}
+      </div>
+
+      {/* Visually Hidden File Input Associated via Ref & Aria */}
+      <input
+        id={inputId}
+        ref={fileInputRef}
+        type="file"
+        accept=".pdb"
+        tabIndex={-1}
+        aria-label="PDB file input (.pdb, maximum 10 MB)"
+        onChange={handleFileChange}
+        disabled={isBusy}
+        className="sr-only"
+      />
+
+      {/* Keyboard-Accessible Semantic Button Dropzone */}
+      <button
+        type="button"
+        onClick={handleManualUploadClick}
+        onDragEnter={handleDrag}
+        onDragLeave={handleDrag}
+        onDragOver={handleDrag}
+        onDrop={handleDrop}
+        disabled={isBusy}
+        aria-describedby={`${inputId}-hint`}
+        aria-label={
+          selectedFile
+            ? `Selected PDB file ${selectedFile.name}. Activate to choose a different .pdb file.`
+            : 'Upload target PDB structure file (.pdb, max 10 MB). Press Enter or Space, or drag and drop a file.'
+        }
+        className={`flex w-full flex-col items-center justify-center rounded-xl border-2 border-dashed p-7 sm:p-9 text-center transition-colors motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1426] ${
+          dragActive
+            ? 'border-cyan-400 bg-cyan-500/15 shadow-lg shadow-cyan-950/40'
+            : isBusy
+            ? 'cursor-not-allowed border-slate-800 bg-[#070e1d]/70 opacity-65'
+            : 'cursor-pointer border-cyan-500/35 bg-[#070e1d]/90 hover:border-cyan-400/70 hover:bg-[#081529]'
+        }`}
+      >
+        <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
+          {uploadMutation.isPending ? (
+            <Loader2 className="h-6 w-6 animate-spin text-cyan-300 motion-reduce:animate-none" aria-hidden="true" />
+          ) : (
+            <Upload className="h-6 w-6" aria-hidden="true" />
           )}
         </div>
-        <CardDescription>
-          Select or drag a coordinate PDB file (.pdb format, max 10 MB) representing the target protein backbone.
-        </CardDescription>
-      </CardHeader>
 
-      <CardContent className="space-y-4">
-        {/* Drag and Drop Zone */}
+        <span className="text-sm font-medium text-white">
+          {uploadMutation.isPending
+            ? 'Uploading and parsing structure...'
+            : selectedFile
+            ? selectedFile.name
+            : 'Click, press Enter, or drag and drop a .pdb file here'}
+        </span>
+
+        <span id={`${inputId}-hint`} className="mt-1.5 text-xs text-slate-400">
+          {selectedFile
+            ? `${formatFileSize(selectedFile.size)} • Activate again to replace file`
+            : 'Accepted format: standard .pdb coordinate file (maximum 10 MB)'}
+        </span>
+      </button>
+
+      {/* Validation / Upload Error Alert */}
+      {validationError && (
         <div
-          onDragEnter={handleDrag}
-          onDragLeave={handleDrag}
-          onDragOver={handleDrag}
-          onDrop={handleDrop}
-          onClick={handleManualUploadClick}
-          className={`flex flex-col items-center justify-center p-8 border-2 border-dashed rounded-lg transition-colors cursor-pointer select-none ${
-            dragActive
-              ? 'border-blue-500 bg-blue-50/60'
-              : disabled || uploadMutation.isPending
-              ? 'border-slate-200 bg-slate-50 cursor-not-allowed opacity-60'
-              : 'border-slate-300 hover:border-slate-400 bg-white hover:bg-slate-50/50'
-          }`}
+          role="alert"
+          className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-950/40 p-3.5 text-xs text-red-100"
         >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdb"
-            onChange={handleFileChange}
-            disabled={disabled || uploadMutation.isPending}
-            className="hidden"
-          />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+          <div>
+            <div className="font-semibold text-red-200">Upload Error</div>
+            <div className="mt-0.5 leading-relaxed text-red-200/90">{validationError}</div>
+          </div>
+        </div>
+      )}
 
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600 mb-3">
-            {uploadMutation.isPending ? (
-              <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
-            ) : (
-              <Upload className="h-6 w-6" />
-            )}
+      {/* Uploaded Structure Summary Metadata */}
+      {currentStructure && !uploadMutation.isPending && (
+        <div className="rounded-lg border border-slate-800/90 bg-[#070e1d]/95 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Uploaded Structure Metadata
+            </span>
+            <code className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-200">
+              ID: {currentStructure.structure_id}
+            </code>
           </div>
 
-          <p className="text-sm font-medium text-slate-800">
-            {uploadMutation.isPending
-              ? 'Uploading and parsing structure...'
-              : selectedFile
-              ? selectedFile.name
-              : 'Click to select PDB file or drag and drop here'}
-          </p>
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <span className="block text-[11px] text-slate-400">Filename</span>
+              <span
+                className="mt-0.5 block truncate font-medium text-white"
+                title={currentStructure.filename}
+              >
+                {currentStructure.filename}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-slate-400">Models in PDB</span>
+              <span className="mt-0.5 block font-mono font-semibold text-white">
+                {currentStructure.model_count}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-slate-400">Total Residues</span>
+              <span className="mt-0.5 block font-mono font-semibold text-white">
+                {currentStructure.total_residues}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-slate-400">Available Chains</span>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {currentStructure.available_chains.map((chain) => (
+                  <span
+                    key={chain}
+                    className="rounded border border-teal-500/35 bg-teal-500/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-teal-200"
+                  >
+                    {chain}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
 
-          <p className="text-xs text-slate-500 mt-1">
-            {selectedFile ? formatFileSize(selectedFile.size) : 'Supported format: .pdb (up to 10 MB)'}
-          </p>
-
-          {selectedFile && !uploadMutation.isPending && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleManualUploadClick();
-              }}
-              className="mt-3 text-xs"
-            >
-              Choose different file
-            </Button>
+          {currentStructure.message && (
+            <p className="inline-flex items-center gap-1.5 pt-1 text-xs font-medium text-emerald-300">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{currentStructure.message}</span>
+            </p>
           )}
         </div>
-
-        {/* Validation Error Alert */}
-        {validationError && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertTitle>Upload Error</AlertTitle>
-            <AlertDescription>{validationError}</AlertDescription>
-          </Alert>
-        )}
-
-        {/* Uploaded Structure Summary Metadata */}
-        {currentStructure && !uploadMutation.isPending && (
-          <div className="rounded-md border border-slate-200 bg-slate-50 p-4 space-y-2">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Uploaded Structure Metadata
-              </span>
-              <span className="font-mono text-xs font-semibold text-slate-700">
-                ID: {currentStructure.structure_id}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 text-xs">
-              <div>
-                <span className="text-slate-500 block">Filename:</span>
-                <span className="font-medium text-slate-800 truncate block" title={currentStructure.filename}>
-                  {currentStructure.filename}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-500 block">Models in PDB:</span>
-                <span className="font-semibold text-slate-800">{currentStructure.model_count}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 block">Total Residues:</span>
-                <span className="font-semibold text-slate-800">{currentStructure.total_residues}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 block">Available Chains:</span>
-                <div className="flex gap-1 flex-wrap mt-0.5">
-                  {currentStructure.available_chains.map((chain) => (
-                    <Badge key={chain} variant="secondary" className="px-1.5 py-0 font-mono text-[11px]">
-                      {chain}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {currentStructure.message && (
-              <p className="text-[11px] text-emerald-700 font-medium pt-1">
-                ✓ {currentStructure.message}
-              </p>
-            )}
-          </div>
-        )}
-      </CardContent>
-    </Card>
+      )}
+    </section>
   );
 };
+
+export default StructureUploadCard;
