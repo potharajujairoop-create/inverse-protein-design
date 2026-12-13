@@ -171,6 +171,9 @@ class CandidateStructuralMetricExtraction(BaseModel):
     archive_sha256: Optional[str] = Field(None, description="SHA-256 digest of linked structural batch archive")
     candidate_pdb_sha256: Optional[str] = Field(None, description="SHA-256 digest of candidate PDB structure file")
     target_pdb_sha256: Optional[str] = Field(None, description="SHA-256 digest of target PDB structure file")
+    reconciliation_id: Optional[str] = Field(None, description="ID of verified append-only evaluation reconciliation ledger row, if resolved via reconciliation")
+    reconciled_from_evaluation_ids: Optional[List[str]] = Field(None, description="Sorted list of duplicate evaluation IDs reconciled into evaluation_id")
+    reconciliation_classification: Optional[str] = Field(None, description="Reconciliation proof classification (EXACT_EQUIVALENCE_PROVEN or LEGACY_REPRODUCED_EQUIVALENT)")
 
 
 class StructuralMetricExtractor:
@@ -448,18 +451,52 @@ class StructuralMetricExtractor:
             evaluated_records = [e for e in linked_evals if e.evaluation_status == "evaluated"]
             failed_evals = [e for e in linked_evals if e.evaluation_status == "failed"]
             skipped_evals = [e for e in linked_evals if e.evaluation_status == "skipped"]
+            reconciliation_outcome = None
 
             if len(evaluated_records) > 1:
-                distinct_tm_vals = {e.fixed_alignment_tm_score for e in evaluated_records}
-                distinct_eval_ids = {e.evaluation_id for e in evaluated_records}
-                if len(distinct_tm_vals) > 1 or len(distinct_eval_ids) > 1:
+                distinct_tids = {e.target_structure_id for e in evaluated_records}
+                distinct_chains = {e.target_chain_id for e in evaluated_records}
+                if selected_pred is not None and len(distinct_tids) == 1 and len(distinct_chains) == 1:
+                    eff_tid = target_structure_id or evaluated_records[0].target_structure_id
+                    eff_chain = target_chain_id or evaluated_records[0].target_chain_id
+                    from backend.services.structural_reconciliation_service import (
+                        resolve_target_artifact_path_and_sha256,
+                        structural_reconciliation_service,
+                    )
+
+                    _, eff_target_sha = resolve_target_artifact_path_and_sha256(
+                        eff_tid,
+                        target_structures_dir=structural_provenance_verifier.target_structures_dir,
+                    )
+                    rec_res = structural_reconciliation_service.resolve_reconciled_evaluation(
+                        session=session,
+                        generation_id=clean_gen_id,
+                        candidate_id=canonical_cid,
+                        prediction_id=selected_pred.prediction_id,
+                        target_structure_id=eff_tid,
+                        target_chain_id=eff_chain,
+                        evaluated_records=evaluated_records,
+                        prediction_record=selected_pred,
+                        target_artifact_sha256=eff_target_sha,
+                        target_structures_dir=structural_provenance_verifier.target_structures_dir,
+                    )
+                    if rec_res.reconciled and rec_res.selected_evaluation_id:
+                        matched_canonical = [
+                            e for e in evaluated_records if e.evaluation_id == rec_res.selected_evaluation_id
+                        ]
+                        if len(matched_canonical) == 1:
+                            reconciliation_outcome = rec_res
+                            evaluated_records = matched_canonical
+
+                if reconciliation_outcome is None:
                     tm_score_status = StructuralExtractionStatus.AMBIGUOUS
                     tm_score_exclusion = (
                         f"Ambiguous structural evaluation: {len(evaluated_records)} evaluated records found "
                         f"for candidate and target structure '{target_structure_id}'. Records must not be selected merely by newest timestamp."
                     )
                     tm_score_code = StructuralExclusionReason.AMBIGUOUS_STRUCTURAL_EVALUATIONS
-            elif len(evaluated_records) == 1:
+
+            if len(evaluated_records) == 1 and tm_score_status != StructuralExtractionStatus.AMBIGUOUS:
                 cand_e = evaluated_records[0]
                 raw_tm = cand_e.fixed_alignment_tm_score
                 if raw_tm is None:
@@ -612,10 +649,15 @@ class StructuralMetricExtractor:
         conf_prov = getattr(selected_pred, "confidence_provenance", "user_declared") if selected_pred else None
         resolved_tid = target_structure_id or (selected_eval.target_structure_id if selected_eval else None)
         resolved_tchain = target_chain_id or (selected_eval.target_chain_id if selected_eval else None)
-        resolved_tpdb_sha = (
-            structural_provenance_verifier.resolve_target_artifact_sha256(resolved_tid)
-            if resolved_tid else None
-        )
+        if resolved_tid:
+            from backend.services.structural_reconciliation_service import resolve_target_artifact_path_and_sha256
+
+            _, resolved_tpdb_sha = resolve_target_artifact_path_and_sha256(
+                resolved_tid,
+                target_structures_dir=structural_provenance_verifier.target_structures_dir,
+            )
+        else:
+            resolved_tpdb_sha = None
 
         cand_ver_id: Optional[str] = None
         archive_id: Optional[str] = None
@@ -876,7 +918,40 @@ class StructuralMetricExtractor:
                         failed_checks=scv_rec.failed_checks or [],
                         machine_readable_exclusion_codes=scv_rec.machine_readable_exclusion_codes or [],
                         evidence_summary=f"Persisted database provenance verification record '{scv_rec.verification_id}'.",
+                        reconciliation_id=reconciliation_outcome.reconciliation_id if reconciliation_outcome else None,
+                        reconciled_from_evaluation_ids=list(reconciliation_outcome.reconciled_evaluation_ids) if reconciliation_outcome else None,
+                        reconciliation_classification=reconciliation_outcome.classification if reconciliation_outcome else None,
                     )
+
+        if (
+            "reconciliation_outcome" in locals()
+            and reconciliation_outcome is not None
+            and prov_res is not None
+            and prov_res.reconciliation_id is None
+        ):
+            prov_res = prov_res.model_copy(
+                update={
+                    "reconciliation_id": reconciliation_outcome.reconciliation_id,
+                    "reconciled_from_evaluation_ids": list(reconciliation_outcome.reconciled_evaluation_ids),
+                    "reconciliation_classification": reconciliation_outcome.classification,
+                }
+            )
+
+        rec_id_out = (
+            reconciliation_outcome.reconciliation_id
+            if "reconciliation_outcome" in locals() and reconciliation_outcome is not None
+            else None
+        )
+        rec_from_out = (
+            list(reconciliation_outcome.reconciled_evaluation_ids)
+            if "reconciliation_outcome" in locals() and reconciliation_outcome is not None
+            else None
+        )
+        rec_class_out = (
+            reconciliation_outcome.classification
+            if "reconciliation_outcome" in locals() and reconciliation_outcome is not None
+            else None
+        )
 
         return CandidateStructuralMetricExtraction(
             candidate_id=clean_cid,
@@ -909,6 +984,9 @@ class StructuralMetricExtractor:
             archive_sha256=archive_sha256_val if is_prov_verified else None,
             candidate_pdb_sha256=candidate_pdb_sha256_val if is_prov_verified else None,
             target_pdb_sha256=resolved_tpdb_sha,
+            reconciliation_id=rec_id_out,
+            reconciled_from_evaluation_ids=rec_from_out,
+            reconciliation_classification=rec_class_out,
         )
 
     def extract_for_generation(

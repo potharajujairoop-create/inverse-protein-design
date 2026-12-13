@@ -1,6 +1,6 @@
 """FastAPI router for Google Colab ESMFold batch export, download, and import workflows."""
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
 from backend.schemas.colab import (
@@ -84,3 +84,25 @@ async def import_colab_results(
 def get_colab_import_status(generation_id: str) -> ColabPredictionStatusResponse:
     """Retrieve candidate structure prediction statuses for a generation job."""
     return colab_service.get_import_status(generation_id)
+
+
+@router.get(
+    "/{generation_id}/candidates/{candidate_id}/pdb",
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve verified ESMFold candidate PDB artifact for a generation",
+    description=(
+        "Verifies generation-candidate membership, strict generation attribution, mock quarantine, "
+        "path containment, and SHA-256 integrity before returning the raw candidate PDB bytes."
+    ),
+)
+def get_candidate_predicted_pdb(generation_id: str, candidate_id: str) -> Response:
+    """Serve verified candidate ESMFold PDB artifact without exposing filesystem paths."""
+    pdb_bytes, headers, _ = colab_service.get_candidate_pdb_artifact(
+        generation_id=generation_id,
+        candidate_id=candidate_id,
+    )
+    return Response(
+        content=pdb_bytes,
+        media_type="chemical/x-pdb",
+        headers=headers,
+    )

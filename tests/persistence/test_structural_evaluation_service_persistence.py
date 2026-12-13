@@ -578,14 +578,16 @@ def test_10_failed_evaluation_persisted_with_diagnostics(test_setup):
 
 
 def test_11_repeated_evaluations_create_independent_history(test_setup):
-    """Test 11: Repeated evaluation runs create independent historical records without overwriting."""
+    """Test 11: Evaluations for distinct predictions/configurations create independent historical records without overwriting."""
     eval_service = test_setup["eval_service"]
     gen_id = test_setup["gen_id"]
     can_id1 = test_setup["can_id1"]
     db_factory = test_setup["db_session_factory"]
 
-    eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
-    eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
+    first_resp = eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
+    # Distinct scientific configuration triggers an independent historical record rather than overwriting
+    eval_service.comparator.aligner.gap_open_score = -12.0
+    second_resp = eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
 
     with db_factory() as session:
         evals = session.scalars(
@@ -595,6 +597,7 @@ def test_11_repeated_evaluations_create_independent_history(test_setup):
         ).all()
         assert len(evals) == 2
         assert evals[0].evaluation_id != evals[1].evaluation_id
+        assert first_resp.items[0].evaluation_id != second_resp.items[0].evaluation_id
 
 
 def test_12_partial_evaluation_contract(test_setup):
@@ -851,13 +854,15 @@ def test_20_history_retrieved_by_canonical_candidate_id(test_setup):
 
 
 def test_21_history_ordering_is_deterministic(test_setup):
-    """Test 21: Evaluation history is ordered newest first with deterministic tie-breaker."""
+    """Test 21: Evaluation history across distinct configurations is ordered newest first with deterministic tie-breaker."""
     eval_service = test_setup["eval_service"]
     gen_id = test_setup["gen_id"]
     pub_id1 = test_setup["pub_id1"]
 
     eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
+    eval_service.comparator.aligner.gap_open_score = -11.0
     eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
+    eval_service.comparator.aligner.gap_open_score = -12.0
     eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
 
     history = eval_service.get_candidate_evaluation_history(pub_id1)
@@ -868,12 +873,13 @@ def test_21_history_ordering_is_deterministic(test_setup):
 
 
 def test_22_previous_attempts_remain_available(test_setup):
-    """Test 22: Historical attempts are preserved when repeated evaluations occur."""
+    """Test 22: Historical attempts are preserved when distinct evaluation configurations occur."""
     eval_service = test_setup["eval_service"]
     gen_id = test_setup["gen_id"]
     pub_id1 = test_setup["pub_id1"]
 
     eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
+    eval_service.comparator.aligner.gap_open_score = -12.0
     eval_service.evaluate_generation_candidate_structures(generation_id=gen_id, allow_mock=False)
 
     history = eval_service.get_candidate_evaluation_history(pub_id1)

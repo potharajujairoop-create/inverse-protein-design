@@ -17,6 +17,7 @@ from backend.persistence.models.structural_provenance import (
     StructuralBatchArchiveModel,
     StructuralCandidateVerificationModel,
     StructuralBatchArchiveHistoryModel,
+    StructuralEvaluationReconciliationModel,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "StructuralBatchArchiveModel",
     "StructuralCandidateVerificationModel",
     "StructuralBatchArchiveHistoryModel",
+    "StructuralEvaluationReconciliationModel",
 ]

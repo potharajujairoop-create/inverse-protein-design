@@ -14,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     CheckConstraint,
     Index,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -290,3 +291,180 @@ class StructuralBatchArchiveHistoryModel(Base):
     archive: Mapped["StructuralBatchArchiveModel"] = relationship(back_populates="reanchor_history")
     generation: Mapped["GenerationModel"] = relationship()
 
+
+class StructuralEvaluationReconciliationModel(Base):
+    """
+    Append-only audit ledger reconciling scientifically equivalent duplicate structural
+    evaluation records across linear revisions without mutating, deleting, or overwriting
+    original evaluation rows or prior reconciliation revisions.
+
+    Protected against SQL UPDATE, DELETE, and invalid supersession INSERTs by database
+    constraints, partial unique index, and SQLite triggers.
+    """
+
+    __tablename__ = "structural_evaluation_reconciliations"
+
+    reconciliation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    generation_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("generations.generation_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    candidate_id: Mapped[str] = mapped_column(
+        String(72),
+        ForeignKey("candidates.candidate_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    prediction_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_structure_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_chain_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    supersedes_reconciliation_id: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        ForeignKey("structural_evaluation_reconciliations.reconciliation_id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonical_evaluation_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("structural_evaluations.evaluation_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    reconciled_evaluation_ids: Mapped[List[str]] = mapped_column(JSON, nullable=False)
+    reconciled_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    group_digest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    classification: Mapped[str] = mapped_column(String(64), nullable=False)
+    verified_evaluation_config: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
+    provenance_anchor_verification_id: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        ForeignKey("structural_candidate_verifications.verification_id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    operator_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    audit_reason: Mapped[str] = mapped_column(Text, nullable=False)
+    verification_summary: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    reconciled_at: Mapped[Any] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+    created_at: Mapped[Any] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["prediction_id", "candidate_id"],
+            ["structure_predictions.prediction_id", "structure_predictions.candidate_id"],
+            ondelete="RESTRICT",
+            name="fk_ser_pred_cand",
+        ),
+        CheckConstraint(
+            "revision_number >= 1",
+            name="chk_ser_revision_positive",
+        ),
+        CheckConstraint(
+            "(revision_number = 1 AND supersedes_reconciliation_id IS NULL) OR (revision_number > 1 AND supersedes_reconciliation_id IS NOT NULL)",
+            name="chk_ser_revision_root_link",
+        ),
+        CheckConstraint(
+            "supersedes_reconciliation_id IS NULL OR supersedes_reconciliation_id != reconciliation_id",
+            name="chk_ser_no_self_supersession",
+        ),
+        CheckConstraint(
+            "length(artifact_sha256) = 64 AND NOT (artifact_sha256 GLOB '*[^0-9a-f]*')",
+            name="chk_ser_artifact_sha256_format",
+        ),
+        CheckConstraint(
+            "length(target_artifact_sha256) = 64 AND NOT (target_artifact_sha256 GLOB '*[^0-9a-f]*')",
+            name="chk_ser_target_sha256_format",
+        ),
+        CheckConstraint(
+            "length(group_digest_sha256) = 64 AND NOT (group_digest_sha256 GLOB '*[^0-9a-f]*')",
+            name="chk_ser_group_digest_sha256_format",
+        ),
+        CheckConstraint(
+            "classification IN ('EXACT_EQUIVALENCE_PROVEN', 'LEGACY_REPRODUCED_EQUIVALENT')",
+            name="chk_ser_classification",
+        ),
+        CheckConstraint(
+            "reconciled_count >= 2",
+            name="chk_ser_reconciled_count",
+        ),
+        CheckConstraint(
+            "json_valid(reconciled_evaluation_ids) AND json_type(reconciled_evaluation_ids) = 'array' AND json_array_length(reconciled_evaluation_ids) = reconciled_count",
+            name="chk_ser_eval_ids_json_array",
+        ),
+        CheckConstraint(
+            "json_valid(verified_evaluation_config) AND json_type(verified_evaluation_config) = 'object'",
+            name="chk_ser_verified_config_json_obj",
+        ),
+        CheckConstraint(
+            "length(trim(operator_id)) > 0 AND length(trim(operator_id)) <= 128",
+            name="chk_ser_operator_nonempty",
+        ),
+        CheckConstraint(
+            "length(trim(audit_reason)) >= 5",
+            name="chk_ser_reason_nonempty",
+        ),
+        CheckConstraint(
+            "length(trim(canonical_evaluation_id)) > 0",
+            name="chk_ser_canonical_eval_nonempty",
+        ),
+        CheckConstraint(
+            "length(trim(target_structure_id)) > 0 AND length(trim(target_chain_id)) > 0",
+            name="chk_ser_target_nonempty",
+        ),
+        UniqueConstraint(
+            "generation_id",
+            "candidate_id",
+            "prediction_id",
+            "target_structure_id",
+            "target_chain_id",
+            "revision_number",
+            name="uq_ser_group_revision",
+        ),
+        UniqueConstraint(
+            "supersedes_reconciliation_id",
+            name="uq_ser_single_successor",
+        ),
+        Index(
+            "uq_ser_single_root",
+            "generation_id",
+            "candidate_id",
+            "prediction_id",
+            "target_structure_id",
+            "target_chain_id",
+            unique=True,
+            sqlite_where=text("supersedes_reconciliation_id IS NULL"),
+        ),
+        Index("idx_ser_generation", "generation_id"),
+        Index("idx_ser_candidate", "candidate_id"),
+        Index(
+            "idx_ser_lookup",
+            "generation_id",
+            "candidate_id",
+            "prediction_id",
+            "target_structure_id",
+            "target_chain_id",
+        ),
+        Index("idx_ser_canonical_eval", "canonical_evaluation_id"),
+        Index("idx_ser_group_digest", "group_digest_sha256"),
+    )
+
+    # Relationships
+    generation: Mapped["GenerationModel"] = relationship()
+    candidate: Mapped["CandidateModel"] = relationship()
+    canonical_evaluation: Mapped["StructuralEvaluationModel"] = relationship(
+        foreign_keys=[canonical_evaluation_id],
+    )
+    anchor_verification: Mapped[Optional["StructuralCandidateVerificationModel"]] = relationship(
+        foreign_keys=[provenance_anchor_verification_id],
+    )
+    superseded_reconciliation: Mapped[Optional["StructuralEvaluationReconciliationModel"]] = relationship(
+        remote_side=[reconciliation_id],
+        foreign_keys=[supersedes_reconciliation_id],
+    )

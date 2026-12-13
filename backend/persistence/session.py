@@ -13,12 +13,13 @@ _DEFAULT_SESSION_FACTORY: Optional[sessionmaker[Session]] = None
 
 
 def configure_sqlite_engine(engine: Engine) -> None:
-    """Enforce SQLite foreign key constraints on every new connection."""
+    """Enforce SQLite foreign key constraints and busy timeout on every new connection."""
     @event.listens_for(engine, "connect")
     def set_sqlite_pragma(dbapi_connection: Any, connection_record: Any) -> None:
         if isinstance(dbapi_connection, sqlite3.Connection):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
             cursor.close()
 
 

@@ -272,3 +272,28 @@ class StructuralEvaluationRepository(BaseRepository):
             StructuralEvaluationModel.evaluation_id.desc(),
         )
         return list(self._session.scalars(stmt).all())
+
+    def list_for_identity(
+        self,
+        candidate_id: str,
+        prediction_id: str,
+        target_structure_id: str,
+        target_chain_id: str,
+        evaluation_status: Optional[str] = "evaluated",
+    ) -> List[StructuralEvaluationModel]:
+        """
+        Retrieve structural evaluation records matching the core evaluation identity,
+        ordered deterministically by evaluation_id ascending (never by timestamp).
+        """
+        stmt = select(StructuralEvaluationModel).where(
+            StructuralEvaluationModel.candidate_id == candidate_id,
+            StructuralEvaluationModel.prediction_id == prediction_id,
+            StructuralEvaluationModel.target_structure_id == target_structure_id,
+            StructuralEvaluationModel.target_chain_id == target_chain_id,
+        )
+        if evaluation_status is not None:
+            stmt = stmt.where(
+                StructuralEvaluationModel.evaluation_status == evaluation_status
+            )
+        stmt = stmt.order_by(StructuralEvaluationModel.evaluation_id.asc())
+        return list(self._session.scalars(stmt).all())

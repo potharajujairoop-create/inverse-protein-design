@@ -1,7 +1,7 @@
 """FastAPI router for PDB structure intake, chain discovery, and preprocessing."""
 
 from typing import Optional
-from fastapi import APIRouter, File, UploadFile, status
+from fastapi import APIRouter, File, Response, UploadFile, status
 
 from backend.schemas.structure import (
     StructureUploadResponse,
@@ -66,3 +66,27 @@ def process_structure(
 def get_processed_structure(structure_id: str) -> ProcessedStructureResponse:
     """Retrieve cached preprocessing result for an uploaded structure."""
     return structure_service.get_processed_structure(structure_id)
+
+
+@router.get(
+    "/{structure_id}/pdb",
+    status_code=status.HTTP_200_OK,
+    summary="Retrieve the complete original uploaded target PDB file",
+    description=(
+        "Serves the exact raw PDB file uploaded for target structure visualization without "
+        "invoking structure preprocessing or exposing server filesystem paths."
+    ),
+)
+def get_target_structure_pdb(structure_id: str) -> Response:
+    """Serve original uploaded target PDB content safely."""
+    pdb_bytes, safe_filename, sha256_hex = structure_service.get_structure_pdb_bytes(structure_id)
+    return Response(
+        content=pdb_bytes,
+        media_type="chemical/x-pdb",
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_filename}"',
+            "X-Structure-ID": structure_id.strip(),
+            "X-Artifact-SHA256": sha256_hex,
+            "Cache-Control": "no-store",
+        },
+    )

@@ -2,11 +2,14 @@
 
 import hashlib
 import logging
+import math
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from fastapi import HTTPException, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.persistence.models.generation import CandidateModel
@@ -40,6 +43,32 @@ from structure_evaluation.comparison import StructuralComparator
 from structure_evaluation.structure_parser import StructureParser, PDB_MOCK_MARKER
 
 logger = logging.getLogger("backend.evaluation_service")
+
+EVALUATION_CONFIG_VERSION = "1.0.0"
+
+_GENERATION_EVAL_LOCKS_GUARD = threading.Lock()
+_GENERATION_EVAL_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _get_generation_evaluation_lock(generation_id: str) -> threading.Lock:
+    """Return a re-usable per-generation mutex lock for serializing concurrent evaluations."""
+    with _GENERATION_EVAL_LOCKS_GUARD:
+        lock = _GENERATION_EVAL_LOCKS.get(generation_id)
+        if lock is None:
+            lock = threading.Lock()
+            _GENERATION_EVAL_LOCKS[generation_id] = lock
+        return lock
+
+
+def _float_values_equal(val_a: Optional[float], val_b: Optional[float], tol: float = 1e-12) -> bool:
+    """Compare two optional floating point metrics strictly for deterministic equivalence."""
+    if val_a is None and val_b is None:
+        return True
+    if val_a is None or val_b is None:
+        return False
+    if not (math.isfinite(float(val_a)) and math.isfinite(float(val_b))):
+        return False
+    return abs(float(val_a) - float(val_b)) <= tol * max(1.0, abs(float(val_a)), abs(float(val_b)))
 
 
 class CandidateNotFoundError(ValueError):
@@ -397,6 +426,657 @@ class EvaluationService:
         self._chain_length_cache[cache_key] = resolved_length
         return resolved_length
 
+    def _get_evaluation_config(
+        self,
+        target_artifact_sha256: Optional[str],
+        detected_mock: bool,
+    ) -> Dict[str, Any]:
+        """Build canonical scientific and methodological configuration fingerprint for idempotency."""
+        aligner = getattr(self.comparator, "aligner", None)
+        superimposer = getattr(self.comparator, "superimposer", None)
+        return {
+            "config_version": EVALUATION_CONFIG_VERSION,
+            "tm_score_type": str(getattr(self.comparator, "tm_score_type", "fixed_alignment_tm_score")),
+            "alignment_method": str(getattr(aligner, "alignment_method", "global_needleman_wunsch")),
+            "alignment_matrix": str(getattr(aligner, "matrix_name", "BLOSUM62")),
+            "gap_open_score": float(getattr(aligner, "gap_open_score", -10.0)),
+            "gap_extend_score": float(getattr(aligner, "gap_extend_score", -0.5)),
+            "superposition_method": str(getattr(superimposer, "superposition_method", "kabsch_svd_proper_rotation")),
+            "collinearity_threshold": float(getattr(superimposer, "collinearity_threshold", 1e-6)),
+            "parser_name": str(getattr(self.parser, "parser_name", "BiotiteStructureParser")),
+            "parser_version": str(getattr(self.parser, "parser_version", "2.0.0")),
+            "d0_formula": "zhang_skolnick_target_length",
+            "min_valid_coordinate_pairs": int(getattr(self.comparator, "min_valid_coordinate_pairs", 3)),
+            "coverage_policy": str(getattr(self.comparator, "coverage_policy", "target_and_candidate_resolved_ca")),
+            "target_artifact_sha256": target_artifact_sha256.lower() if target_artifact_sha256 else None,
+            "is_mock": bool(detected_mock),
+        }
+
+    @staticmethod
+    def _is_default_scientific_config(config: Dict[str, Any]) -> bool:
+        """Check whether the active comparator/parser configuration matches legacy defaults."""
+        return (
+            config.get("tm_score_type") == "fixed_alignment_tm_score"
+            and config.get("alignment_method") == "global_needleman_wunsch"
+            and config.get("alignment_matrix") == "BLOSUM62"
+            and _float_values_equal(config.get("gap_open_score"), -10.0)
+            and _float_values_equal(config.get("gap_extend_score"), -0.5)
+            and config.get("superposition_method") == "kabsch_svd_proper_rotation"
+            and _float_values_equal(config.get("collinearity_threshold"), 1e-6)
+            and config.get("parser_name") == "BiotiteStructureParser"
+            and config.get("parser_version") == "2.0.0"
+            and config.get("d0_formula") == "zhang_skolnick_target_length"
+            and config.get("min_valid_coordinate_pairs") == 3
+            and config.get("coverage_policy") == "target_and_candidate_resolved_ca"
+        )
+
+    @staticmethod
+    def _extract_record_evaluation_config(rec: StructuralEvaluationModel) -> Optional[Dict[str, Any]]:
+        """Extract stored evaluation_config dictionary from warnings_json when present."""
+        warn_obj = rec.warnings_json
+        if isinstance(warn_obj, dict) and isinstance(warn_obj.get("evaluation_config"), dict):
+            return warn_obj["evaluation_config"]
+        return None
+
+    @staticmethod
+    def _configs_equal(stored_cfg: Dict[str, Any], expected_cfg: Dict[str, Any]) -> bool:
+        """Compare stored and expected evaluation configuration dictionaries strictly."""
+        if set(stored_cfg.keys()) != set(expected_cfg.keys()):
+            return False
+        for k, exp_v in expected_cfg.items():
+            got_v = stored_cfg.get(k)
+            if isinstance(exp_v, float) and isinstance(got_v, (int, float)):
+                if not _float_values_equal(float(got_v), exp_v):
+                    return False
+            elif got_v != exp_v:
+                return False
+        return True
+
+    def _validate_single_reusable_record(
+        self,
+        rec: StructuralEvaluationModel,
+        expected_sha256: str,
+        expected_config: Dict[str, Any],
+        allow_mock: bool,
+    ) -> Tuple[bool, Optional[str]]:
+        """Validate integrity, metric bounds, mock quarantine, and configuration compatibility."""
+        if rec.evaluation_status != "evaluated":
+            return False, "Only completed evaluated records are eligible for reuse."
+        if (rec.artifact_sha256 or "").strip().lower() != expected_sha256.lower():
+            return False, "Artifact SHA-256 does not match existing evaluation."
+        if rec.artifact_bytes is None or not rec.verify_artifact_integrity():
+            return False, f"Stored artifact payload integrity check failed for evaluation '{rec.evaluation_id}'."
+        if bool(rec.is_mock) != bool(expected_config["is_mock"]):
+            return False, "Mock provenance flag mismatch."
+        if rec.is_mock and not allow_mock:
+            return False, "Mock evaluation record is quarantined when allow_mock=False."
+        if not rec.geometry_valid:
+            return False, "Existing evaluation does not have valid Kabsch geometry."
+        min_pairs = int(expected_config.get("min_valid_coordinate_pairs", 3))
+        if rec.valid_coordinate_pair_count is None or rec.valid_coordinate_pair_count < min_pairs:
+            return False, "Insufficient valid coordinate pairs in existing evaluation."
+        if rec.ca_rmsd_angstrom is None or not math.isfinite(float(rec.ca_rmsd_angstrom)) or float(rec.ca_rmsd_angstrom) < 0.0:
+            return False, "Invalid C-alpha RMSD in existing evaluation."
+        if (
+            rec.fixed_alignment_tm_score is None
+            or not math.isfinite(float(rec.fixed_alignment_tm_score))
+            or float(rec.fixed_alignment_tm_score) < 0.0
+            or float(rec.fixed_alignment_tm_score) > 1.0
+        ):
+            return False, "Invalid fixed-alignment TM-like score in existing evaluation."
+        if rec.tm_score_type != expected_config["tm_score_type"]:
+            return False, "TM-score metric implementation type mismatch."
+
+        stored_cfg = self._extract_record_evaluation_config(rec)
+        if stored_cfg is not None:
+            if not self._configs_equal(stored_cfg, expected_config):
+                return False, "Scientific evaluation configuration mismatch."
+        else:
+            if not self._is_default_scientific_config(expected_config):
+                return False, "Legacy evaluation record lacks config verification for non-default parameters."
+        return True, None
+
+    @staticmethod
+    def _records_scientifically_equivalent(recs: List[StructuralEvaluationModel]) -> bool:
+        """Return True iff all evaluated records agree on identity, artifacts, metrics, and geometry."""
+        if len(recs) < 2:
+            return True
+        ref = recs[0]
+        for other in recs[1:]:
+            if (ref.artifact_sha256 or "").lower() != (other.artifact_sha256 or "").lower():
+                return False
+            if not _float_values_equal(ref.fixed_alignment_tm_score, other.fixed_alignment_tm_score):
+                return False
+            if not _float_values_equal(ref.ca_rmsd_angstrom, other.ca_rmsd_angstrom):
+                return False
+            if not _float_values_equal(ref.d0_angstrom, other.d0_angstrom):
+                return False
+            if not _float_values_equal(ref.sequence_identity, other.sequence_identity):
+                return False
+            if not _float_values_equal(ref.target_coordinate_coverage, other.target_coordinate_coverage):
+                return False
+            if not _float_values_equal(ref.candidate_coordinate_coverage, other.candidate_coordinate_coverage):
+                return False
+            if ref.valid_coordinate_pair_count != other.valid_coordinate_pair_count:
+                return False
+            if bool(ref.geometry_valid) != bool(other.geometry_valid):
+                return False
+            if bool(ref.is_mock) != bool(other.is_mock):
+                return False
+            if ref.tm_score_type != other.tm_score_type:
+                return False
+            if ref.rotation_matrix != other.rotation_matrix or ref.translation_vector != other.translation_vector:
+                return False
+        return True
+
+    def _inspect_existing_evaluations(
+        self,
+        session: Session,
+        candidate_id: str,
+        prediction_id: str,
+        target_structure_id: str,
+        target_chain_id: str,
+        artifact_sha256: str,
+        expected_config: Dict[str, Any],
+        allow_mock: bool,
+    ) -> Tuple[str, Optional[StructuralEvaluationModel], Optional[str]]:
+        """
+        Inspect persisted 'evaluated' records for this evaluation identity without timestamp selection.
+
+        Returns tuple (action, selected_record, diagnostic_reason):
+            - ("compute_new", None, None): No matching evaluation exists for this identity/config.
+            - ("reuse", rec, None): Exactly one valid matching evaluation exists and can be reused.
+            - ("reuse_equivalent", rec, warning_msg): Multiple scientifically & provenance-equivalent
+              records already exist; do not create another record and pick deterministically without timestamp.
+            - ("quarantine_ambiguous", None, error_msg): Conflicting or unverified duplicates exist;
+              fail closed without creating, updating, or deleting records.
+        """
+        eval_repo = StructuralEvaluationRepository(session)
+        id_evals = eval_repo.list_for_identity(
+            candidate_id=candidate_id,
+            prediction_id=prediction_id,
+            target_structure_id=target_structure_id,
+            target_chain_id=target_chain_id,
+            evaluation_status="evaluated",
+        )
+        same_artifact_evals = [
+            r for r in id_evals
+            if (r.artifact_sha256 or "").strip().lower() == artifact_sha256.lower()
+        ]
+        if not same_artifact_evals:
+            return "compute_new", None, None
+
+        matching_config_evals: List[StructuralEvaluationModel] = []
+        legacy_unconfigured_evals: List[StructuralEvaluationModel] = []
+        for rec in same_artifact_evals:
+            stored_cfg = self._extract_record_evaluation_config(rec)
+            if stored_cfg is None:
+                legacy_unconfigured_evals.append(rec)
+            elif self._configs_equal(stored_cfg, expected_config):
+                matching_config_evals.append(rec)
+
+        relevant_pool = matching_config_evals + legacy_unconfigured_evals
+        if not relevant_pool:
+            # Existing record(s) only match a different scientific configuration.
+            return "compute_new", None, None
+
+        if len(relevant_pool) == 1:
+            rec = relevant_pool[0]
+            ok, reason = self._validate_single_reusable_record(
+                rec=rec,
+                expected_sha256=artifact_sha256,
+                expected_config=expected_config,
+                allow_mock=allow_mock,
+            )
+            if ok:
+                return "reuse", rec, None
+            stored_cfg = self._extract_record_evaluation_config(rec)
+            if stored_cfg is None and not self._is_default_scientific_config(expected_config):
+                # Legacy unconfigured row cannot be reused under changed non-default parameters.
+                return "compute_new", None, None
+            return "quarantine_ambiguous", None, (
+                f"AMBIGUOUS_STRUCTURAL_EVALUATIONS: Existing structural evaluation '{rec.evaluation_id}' "
+                f"failed reuse verification ({reason})."
+            )
+
+        # Multiple existing records match the target evaluation identity.
+        for rec in relevant_pool:
+            ok, reason = self._validate_single_reusable_record(
+                rec=rec,
+                expected_sha256=artifact_sha256,
+                expected_config=expected_config,
+                allow_mock=allow_mock,
+            )
+            if not ok:
+                return "quarantine_ambiguous", None, (
+                    f"AMBIGUOUS_STRUCTURAL_EVALUATIONS: Multiple structural evaluations found ({len(relevant_pool)}) "
+                    f"and equivalence/integrity could not be verified ({reason}); candidate quarantined without modifying records."
+                )
+
+        if not self._records_scientifically_equivalent(relevant_pool):
+            return "quarantine_ambiguous", None, (
+                f"AMBIGUOUS_STRUCTURAL_EVALUATIONS: Conflicting structural evaluation records ({len(relevant_pool)}) "
+                f"exist for candidate '{candidate_id}' and target '{target_structure_id}:{target_chain_id}'; "
+                "candidate quarantined without selecting by timestamp or creating new records."
+            )
+
+        # Deterministic selection strictly by evaluation_id ascending (never timestamp).
+        canonical_rec = sorted(relevant_pool, key=lambda r: r.evaluation_id)[0]
+        return "reuse_equivalent", canonical_rec, (
+            f"Multiple scientifically equivalent structural evaluation records ({len(relevant_pool)}) already exist; "
+            f"reusing canonical record '{canonical_rec.evaluation_id}' without creating additional rows."
+        )
+
+    @staticmethod
+    def _validate_and_extract_transform(
+        rec: StructuralEvaluationModel,
+        prediction_rec: Optional[Any] = None,
+    ) -> Tuple[Optional[List[List[float]]], Optional[List[float]], Optional[bool], Optional[str]]:
+        """
+        Validate persisted Kabsch transform, geometry validity, and artifact integrity
+        before exposing an overlay transformation.
+
+        Preserves exact persisted row-vector matrix R and translation t (never transposes):
+            Q_target_frame = Q_candidate @ R + t
+
+        Returns:
+            (rotation_matrix, translation_vector, geometry_valid, diagnostic_warning)
+        """
+        if rec.evaluation_status != "evaluated":
+            return (None, None, False if rec.evaluation_status == "failed" else None, None)
+
+        try:
+            artifact_ok = rec.verify_artifact_integrity()
+        except Exception:
+            artifact_ok = False
+        if not artifact_ok:
+            return (
+                None,
+                None,
+                False,
+                f"Structural evaluation '{rec.evaluation_id}' failed artifact integrity verification; overlay transform withheld.",
+            )
+
+        if (
+            prediction_rec is not None
+            and getattr(prediction_rec, "structure_file_sha256", None)
+            and rec.artifact_sha256
+            and str(prediction_rec.structure_file_sha256).strip().lower() != str(rec.artifact_sha256).strip().lower()
+        ):
+            return (
+                None,
+                None,
+                False,
+                f"Structural evaluation '{rec.evaluation_id}' artifact SHA-256 does not match prediction digest; overlay transform withheld.",
+            )
+
+        if rec.geometry_valid is not True:
+            return (
+                None,
+                None,
+                False,
+                f"Structural evaluation '{rec.evaluation_id}' has invalid superposition geometry (geometry_valid={rec.geometry_valid!r}); overlay transform withheld.",
+            )
+
+        raw_rot = rec.rotation_matrix
+        raw_trans = rec.translation_vector
+        if not isinstance(raw_rot, (list, tuple)) or len(raw_rot) != 3:
+            return (
+                None,
+                None,
+                False,
+                f"Structural evaluation '{rec.evaluation_id}' lacks a valid 3x3 rotation matrix; overlay transform withheld.",
+            )
+
+        rot_rows: List[List[float]] = []
+        for row in raw_rot:
+            if not isinstance(row, (list, tuple)) or len(row) != 3:
+                return (
+                    None,
+                    None,
+                    False,
+                    f"Structural evaluation '{rec.evaluation_id}' has malformed rotation matrix dimensions; overlay transform withheld.",
+                )
+            clean_row: List[float] = []
+            for cell in row:
+                if isinstance(cell, bool) or not isinstance(cell, (int, float)):
+                    return (
+                        None,
+                        None,
+                        False,
+                        f"Structural evaluation '{rec.evaluation_id}' contains non-numeric rotation entry; overlay transform withheld.",
+                    )
+                fval = float(cell)
+                if not math.isfinite(fval):
+                    return (
+                        None,
+                        None,
+                        False,
+                        f"Structural evaluation '{rec.evaluation_id}' contains non-finite rotation entry; overlay transform withheld.",
+                    )
+                clean_row.append(fval)
+            rot_rows.append(clean_row)
+
+        if not isinstance(raw_trans, (list, tuple)) or len(raw_trans) != 3:
+            return (
+                None,
+                None,
+                False,
+                f"Structural evaluation '{rec.evaluation_id}' lacks a valid 3-element translation vector; overlay transform withheld.",
+            )
+
+        trans_vec: List[float] = []
+        for cell in raw_trans:
+            if isinstance(cell, bool) or not isinstance(cell, (int, float)):
+                return (
+                    None,
+                    None,
+                    False,
+                    f"Structural evaluation '{rec.evaluation_id}' contains non-numeric translation entry; overlay transform withheld.",
+                )
+            fval = float(cell)
+            if not math.isfinite(fval):
+                return (
+                    None,
+                    None,
+                    False,
+                    f"Structural evaluation '{rec.evaluation_id}' contains non-finite translation entry; overlay transform withheld.",
+                )
+            trans_vec.append(fval)
+
+        # Verify proper 3D rotation: det(R) ≈ +1 and R^T R ≈ I
+        r00, r01, r02 = rot_rows[0]
+        r10, r11, r12 = rot_rows[1]
+        r20, r21, r22 = rot_rows[2]
+        det_r = (
+            r00 * (r11 * r22 - r12 * r21)
+            - r01 * (r10 * r22 - r12 * r20)
+            + r02 * (r10 * r21 - r11 * r20)
+        )
+        if not math.isfinite(det_r) or abs(det_r - 1.0) > 1e-3:
+            return (
+                None,
+                None,
+                False,
+                f"Rotation matrix determinant ({det_r:.6f}) deviates from +1.0; overlay transform withheld.",
+            )
+
+        max_ortho_err = 0.0
+        for i in range(3):
+            for j in range(3):
+                dot_ij = sum(rot_rows[k][i] * rot_rows[k][j] for k in range(3))
+                expected = 1.0 if i == j else 0.0
+                max_ortho_err = max(max_ortho_err, abs(dot_ij - expected))
+        if max_ortho_err > 1e-2:
+            return (
+                None,
+                None,
+                False,
+                f"Rotation matrix is not orthogonal (max |R^T R - I| = {max_ortho_err:.4e}); overlay transform withheld.",
+            )
+
+        return rot_rows, trans_vec, True, None
+
+    def _resolve_canonical_record_for_history(
+        self,
+        session: Session,
+        records: List[StructuralEvaluationModel],
+        struct_repo: StructurePredictionRepository,
+        generation_id: Optional[str] = None,
+    ) -> Tuple[
+        Optional[StructuralEvaluationModel],
+        Optional[Any],
+        Optional[str],
+        Optional[List[str]],
+        bool,
+        Optional[str],
+    ]:
+        """
+        Deterministically select canonical structural evaluation record using
+        StructuralReconciliationService.resolve_reconciled_evaluation whenever multiple
+        evaluated records exist. Fails closed (no arbitrary timestamp selection, transform withheld)
+        on unreconciled, conflicting, or multi-identity evaluations.
+
+        Returns:
+            (selected_rec, matching_pred, reconciliation_id, reconciled_eval_ids, has_ambiguous, diag_warning)
+        """
+        if not records:
+            return None, None, None, None, False, None
+
+        evaluated_recs = [r for r in records if r.evaluation_status == "evaluated"]
+        if not evaluated_recs:
+            deterministic_other = sorted(records, key=lambda r: r.evaluation_id)[0]
+            pred_rec = struct_repo.get_by_id(deterministic_other.prediction_id)
+            return deterministic_other, pred_rec, None, None, False, None
+
+        if len(evaluated_recs) == 1:
+            rec = evaluated_recs[0]
+            pred_rec = struct_repo.get_by_id(rec.prediction_id)
+            return rec, pred_rec, None, None, False, None
+
+        # Multiple evaluated records exist: group by exact core evaluation identity
+        identities = {
+            (r.candidate_id, r.prediction_id, r.target_structure_id, r.target_chain_id)
+            for r in evaluated_recs
+        }
+        sorted_evals = sorted(evaluated_recs, key=lambda r: r.evaluation_id)
+        if len(identities) > 1:
+            fallback_rec = evaluated_recs[0]
+            pred_rec = struct_repo.get_by_id(fallback_rec.prediction_id)
+            return (
+                fallback_rec,
+                pred_rec,
+                None,
+                None,
+                True,
+                f"Ambiguous structural evaluations: {len(evaluated_recs)} evaluated records span {len(identities)} distinct evaluation identities; overlay transform withheld.",
+            )
+
+        cand_id, pred_id, target_struct_id, target_chain_id = next(iter(identities))
+        pred_rec = struct_repo.get_by_id(pred_id)
+        eff_gen_id = generation_id
+        if not eff_gen_id and pred_rec is not None and isinstance(pred_rec.execution_metadata, dict):
+            raw_gid = pred_rec.execution_metadata.get("generation_id")
+            if isinstance(raw_gid, str) and raw_gid.strip():
+                eff_gen_id = raw_gid.strip()
+
+        if not eff_gen_id:
+            return (
+                evaluated_recs[0],
+                pred_rec,
+                None,
+                None,
+                True,
+                f"Ambiguous structural evaluations ({len(evaluated_recs)} records) without authoritative generation_id attribution; cannot resolve reconciliation ledger; overlay transform withheld.",
+            )
+
+        from backend.services.structural_reconciliation_service import structural_reconciliation_service
+
+        target_dir = (
+            Path(self._structure_service.upload_dir)
+            if self._structure_service is not None and getattr(self._structure_service, "upload_dir", None)
+            else None
+        )
+        outcome = structural_reconciliation_service.resolve_reconciled_evaluation(
+            session,
+            generation_id=eff_gen_id,
+            candidate_id=cand_id,
+            prediction_id=pred_id,
+            target_structure_id=target_struct_id,
+            target_chain_id=target_chain_id,
+            evaluated_records=evaluated_recs,
+            prediction_record=pred_rec,
+            target_structures_dir=target_dir,
+        )
+        if outcome.reconciled and outcome.selected_evaluation_id:
+            canonical_rec = next(
+                (r for r in sorted_evals if r.evaluation_id == outcome.selected_evaluation_id),
+                None,
+            )
+            if canonical_rec is not None:
+                return (
+                    canonical_rec,
+                    pred_rec,
+                    outcome.reconciliation_id,
+                    list(outcome.reconciled_evaluation_ids) if outcome.reconciled_evaluation_ids else None,
+                    False,
+                    None,
+                )
+
+        diag = (
+            f"AMBIGUOUS_STRUCTURAL_EVALUATIONS ({outcome.failure_code or 'UNRECONCILED'}): "
+            f"{outcome.failure_reason or 'Multiple evaluated records lack a valid canonical reconciliation.'} "
+            "Overlay transform withheld."
+        )
+        return (
+            evaluated_recs[0],
+            pred_rec,
+            outcome.reconciliation_id,
+            None,
+            True,
+            diag,
+        )
+
+    def _assemble_item_from_model(
+        self,
+        *,
+        rec: StructuralEvaluationModel,
+        display_candidate_id: str,
+        target_len: Optional[int],
+        cand_len: Optional[int],
+        mean_plddt: Optional[float],
+        matching_pred: Optional[Any] = None,
+        reconciliation_id: Optional[str] = None,
+        reconciled_evaluation_ids: Optional[List[str]] = None,
+        has_ambiguous_evaluations: bool = False,
+        extra_warnings: Optional[List[Optional[str]]] = None,
+    ) -> CandidateStructuralEvaluationItem:
+        """Assemble CandidateStructuralEvaluationItem with validated transform and reconciliation metadata."""
+        warn_list: List[str] = []
+        if isinstance(rec.warnings_json, dict):
+            raw_warns = rec.warnings_json.get("warnings", [])
+            if isinstance(raw_warns, list):
+                warn_list = [str(w) for w in raw_warns]
+        if extra_warnings:
+            for ew in extra_warnings:
+                if ew and ew not in warn_list:
+                    warn_list.append(ew)
+
+        valid_pairs = rec.valid_coordinate_pair_count
+        t_aln_cov = (
+            round(float(valid_pairs) / float(target_len), 4)
+            if (valid_pairs is not None and target_len and target_len > 0)
+            else None
+        )
+        c_aln_cov = (
+            round(float(valid_pairs) / float(cand_len), 4)
+            if (valid_pairs is not None and cand_len and cand_len > 0)
+            else None
+        )
+
+        aln_pair_id = None
+        if (
+            rec.sequence_identity is not None
+            and target_len
+            and target_len > 0
+            and valid_pairs
+            and valid_pairs > 0
+        ):
+            id_pairs = round(rec.sequence_identity * target_len)
+            aln_pair_id = round(float(id_pairs) / float(valid_pairs), 4)
+
+        if has_ambiguous_evaluations:
+            rot_out: Optional[List[List[float]]] = None
+            trans_out: Optional[List[float]] = None
+            geom_out: Optional[bool] = False
+        else:
+            rot_out, trans_out, geom_out, geom_warn = self._validate_and_extract_transform(
+                rec, prediction_rec=matching_pred
+            )
+            if geom_warn and geom_warn not in warn_list:
+                warn_list.append(geom_warn)
+
+        return CandidateStructuralEvaluationItem(
+            candidate_id=display_candidate_id,
+            evaluation_id=rec.evaluation_id,
+            status=rec.evaluation_status,
+            prediction_id=rec.prediction_id,
+            aligned_rmsd=rec.ca_rmsd_angstrom,
+            tm_score=rec.fixed_alignment_tm_score,
+            tm_score_type=rec.tm_score_type or "fixed_alignment_tm_score",
+            d0_angstrom=rec.d0_angstrom,
+            alignment_length=valid_pairs,
+            sequence_identity=rec.sequence_identity,
+            aligned_pair_identity=aln_pair_id,
+            target_structure_id=rec.target_structure_id,
+            target_chain_id=rec.target_chain_id,
+            candidate_chain_id=rec.candidate_chain_id,
+            mean_plddt=mean_plddt,
+            target_coordinate_coverage=rec.target_coordinate_coverage,
+            candidate_coordinate_coverage=rec.candidate_coordinate_coverage,
+            target_alignment_coverage=t_aln_cov,
+            candidate_alignment_coverage=c_aln_cov,
+            is_mock=rec.is_mock,
+            error_message=rec.error_message,
+            skip_reason=rec.skip_reason,
+            comparison_warnings=warn_list,
+            evaluated_at=_format_utc_iso(rec.created_at),
+            rotation_matrix=rot_out,
+            translation_vector=trans_out,
+            geometry_valid=geom_out,
+            reconciliation_id=reconciliation_id,
+            reconciled_evaluation_ids=reconciled_evaluation_ids,
+            has_ambiguous_evaluations=has_ambiguous_evaluations,
+        )
+
+    def _build_reused_evaluation_item(
+        self,
+        rec: StructuralEvaluationModel,
+        display_candidate_id: str,
+        target_len: Optional[int],
+        cand_len: Optional[int],
+        mean_plddt: Optional[float],
+        extra_warning: Optional[str] = None,
+    ) -> CandidateStructuralEvaluationItem:
+        """Construct CandidateStructuralEvaluationItem from a persisted StructuralEvaluationModel."""
+        return self._assemble_item_from_model(
+            rec=rec,
+            display_candidate_id=display_candidate_id,
+            target_len=target_len,
+            cand_len=cand_len,
+            mean_plddt=mean_plddt,
+            has_ambiguous_evaluations=False,
+            extra_warnings=[extra_warning] if extra_warning else None,
+        )
+
+    @staticmethod
+    def _build_quarantine_evaluation_item(
+        display_candidate_id: str,
+        prediction_id: Optional[str],
+        target_structure_id: str,
+        target_chain_id: str,
+        candidate_chain_id: Optional[str],
+        mean_plddt: Optional[float],
+        is_mock: bool,
+        diag_msg: Optional[str],
+        evaluated_at: str,
+    ) -> CandidateStructuralEvaluationItem:
+        """Build a fail-closed quarantine item for ambiguous or unverified structural evaluations."""
+        return CandidateStructuralEvaluationItem(
+            candidate_id=display_candidate_id,
+            evaluation_id=None,
+            status="failed",
+            prediction_id=prediction_id,
+            target_structure_id=target_structure_id,
+            target_chain_id=target_chain_id,
+            candidate_chain_id=candidate_chain_id,
+            mean_plddt=mean_plddt,
+            is_mock=is_mock,
+            error_message=diag_msg,
+            comparison_warnings=[diag_msg] if diag_msg else [],
+            evaluated_at=evaluated_at,
+        )
+
     def evaluate_generation_candidate_structures(
         self,
         generation_id: str,
@@ -459,6 +1139,23 @@ class EvaluationService:
                 detail=f"Generation prediction directory '{gen_id_clean}' escapes canonical prediction root.",
             )
 
+        # Acquire per-generation serialization lock to prevent same-process concurrent duplicate inserts
+        gen_lock = _get_generation_evaluation_lock(gen_id_clean)
+        with gen_lock:
+            return self._evaluate_generation_candidate_structures_locked(
+                generation_id=gen_id_clean,
+                allow_mock=allow_mock,
+            )
+
+    def _evaluate_generation_candidate_structures_locked(
+        self,
+        generation_id: str,
+        allow_mock: bool = False,
+    ) -> GenerationStructuralEvaluationResponse:
+        gen_id_clean = generation_id
+        canonical_pred_root = self.predicted_structures_dir.resolve()
+        gen_prediction_dir = (canonical_pred_root / gen_id_clean).resolve()
+
         # 3. Retrieve generation job
         gen_resp = self._generation_service.get_generation(gen_id_clean)
 
@@ -507,6 +1204,12 @@ class EvaluationService:
                 detail="Target structure is flagged as mock test fixture and rejected by mock quarantine policy.",
             )
 
+        target_artifact_sha256 = (
+            target_record.metadata.source_file_sha256.lower()
+            if getattr(target_record.metadata, "source_file_sha256", None)
+            else hashlib.sha256(target_path.read_bytes()).hexdigest().lower()
+        )
+
         # 6. Process each candidate
         total_candidates = len(gen_resp.candidates)
         evaluated_count = 0
@@ -514,7 +1217,6 @@ class EvaluationService:
         failed_count = 0
         items: List[CandidateStructuralEvaluationItem] = []
         db_ops: List[Dict[str, Any]] = []
-        in_memory_mutations: List[Tuple[Any, Optional[float], Optional[float], Optional[int]]] = []
 
         batch_eval_time = datetime.now(timezone.utc)
         now_iso = _format_utc_iso(batch_eval_time)
@@ -964,6 +1666,65 @@ class EvaluationService:
                 })
                 continue
 
+            expected_eval_config = self._get_evaluation_config(
+                target_artifact_sha256=target_artifact_sha256,
+                detected_mock=detected_mock,
+            )
+
+            # Idempotency & ambiguity check against existing persisted evaluations before computation
+            if self._session_factory is not None and associated_pred_id:
+                reused_item: Optional[CandidateStructuralEvaluationItem] = None
+                quarantine_item: Optional[CandidateStructuralEvaluationItem] = None
+                with session_scope(self._session_factory) as idemp_session:
+                    cand_repo_idemp = CandidateRepository(idemp_session)
+                    cand_model_idemp = _resolve_candidate_model(
+                        cand_repo=cand_repo_idemp,
+                        session=idemp_session,
+                        candidate_id=cand.candidate_id,
+                        expected_sequence=cand.sequence,
+                    )
+                    action, existing_rec, diag_msg = self._inspect_existing_evaluations(
+                        session=idemp_session,
+                        candidate_id=cand_model_idemp.candidate_id,
+                        prediction_id=associated_pred_id,
+                        target_structure_id=gen_resp.structure_id,
+                        target_chain_id=target_record.selected_chain,
+                        artifact_sha256=snapshot_sha256,
+                        expected_config=expected_eval_config,
+                        allow_mock=allow_mock,
+                    )
+                    if action in ("reuse", "reuse_equivalent") and existing_rec is not None:
+                        reused_item = self._build_reused_evaluation_item(
+                            rec=existing_rec,
+                            display_candidate_id=cid,
+                            target_len=target_record.sequence_length,
+                            cand_len=cand_record.sequence_length,
+                            mean_plddt=mean_plddt,
+                            extra_warning=diag_msg,
+                        )
+                    elif action == "quarantine_ambiguous":
+                        quarantine_item = self._build_quarantine_evaluation_item(
+                            display_candidate_id=cid,
+                            prediction_id=associated_pred_id,
+                            target_structure_id=gen_resp.structure_id,
+                            target_chain_id=target_record.selected_chain,
+                            candidate_chain_id=cand_record.selected_chain,
+                            mean_plddt=mean_plddt,
+                            is_mock=detected_mock,
+                            diag_msg=diag_msg,
+                            evaluated_at=now_iso,
+                        )
+
+                if reused_item is not None:
+                    evaluated_count += 1
+                    items.append(reused_item)
+                    continue
+
+                if quarantine_item is not None:
+                    failed_count += 1
+                    items.append(quarantine_item)
+                    continue
+
             # Case G: Execute 3D structural comparison
             try:
                 comp_result = self.comparator.compare(
@@ -1092,11 +1853,24 @@ class EvaluationService:
                 is_mock=detected_mock,
                 comparison_warnings=comp_result.comparison_warnings,
                 evaluated_at=now_iso,
+                rotation_matrix=(
+                    [list(row) for row in comp_result.rotation_matrix]
+                    if comp_result.geometry_valid and comp_result.rotation_matrix
+                    else None
+                ),
+                translation_vector=(
+                    list(comp_result.translation_vector)
+                    if comp_result.geometry_valid and comp_result.translation_vector
+                    else None
+                ),
+                geometry_valid=comp_result.geometry_valid,
+                has_ambiguous_evaluations=False,
             )
             items.append(item)
             db_ops.append({
                 "cand": cand,
                 "item": item,
+                "item_idx": len(items) - 1,
                 "comp_result": comp_result,
                 "cand_record": cand_record,
                 "detected_mock": detected_mock,
@@ -1104,18 +1878,20 @@ class EvaluationService:
                 "snapshot_sha256": snapshot_sha256,
                 "snapshot_path": snapshot_full_path,
                 "pred_id": associated_pred_id,
+                "expected_eval_config": expected_eval_config,
             })
-            in_memory_mutations.append((
-                cand,
-                comp_result.ca_rmsd_angstrom,
-                comp_result.fixed_alignment_tm_score,
-                comp_result.valid_coordinate_pair_count,
-            ))
 
         # 7. Persist structural evaluations if session factory is configured
         if self._session_factory is not None:
             try:
                 with session_scope(self._session_factory) as session:
+                    # Acquire SQLite RESERVED write lock explicitly BEFORE any query/PRAGMA in this session.
+                    # This avoids SQLAlchemy's autobegin running a prior statement before BEGIN IMMEDIATE;
+                    # sqlite3 connection timeout / configure_sqlite_engine busy_timeout protects initial wait.
+                    if session.bind is not None and session.bind.dialect.name == "sqlite" and not session.in_transaction():
+                        session.execute(text("BEGIN IMMEDIATE"))
+                        session.execute(text("PRAGMA busy_timeout = 5000"))
+
                     cand_repo = CandidateRepository(session)
                     struct_repo = StructurePredictionRepository(session)
                     eval_repo = StructuralEvaluationRepository(session)
@@ -1143,6 +1919,54 @@ class EvaluationService:
                                     f"No structure prediction resolved for candidate '{cand_ref.candidate_id}'."
                                 )
                             eval_item.prediction_id = pred_id
+
+                            # Re-verify idempotency inside write-locked SQLite transaction against concurrent writers
+                            op_config = op.get("expected_eval_config") or self._get_evaluation_config(
+                                target_artifact_sha256=target_artifact_sha256,
+                                detected_mock=is_mock_flag,
+                            )
+                            if snap_sha:
+                                tx_action, tx_existing, tx_msg = self._inspect_existing_evaluations(
+                                    session=session,
+                                    candidate_id=cand_model.candidate_id,
+                                    prediction_id=pred_id,
+                                    target_structure_id=gen_resp.structure_id,
+                                    target_chain_id=target_record.selected_chain,
+                                    artifact_sha256=snap_sha,
+                                    expected_config=op_config,
+                                    allow_mock=allow_mock,
+                                )
+                                if tx_action in ("reuse", "reuse_equivalent") and tx_existing is not None:
+                                    reused_tx_item = self._build_reused_evaluation_item(
+                                        rec=tx_existing,
+                                        display_candidate_id=cand_ref.candidate_id,
+                                        target_len=target_record.sequence_length,
+                                        cand_len=c_rec.sequence_length if c_rec else None,
+                                        mean_plddt=cand_ref.structural_metrics.mean_plddt,
+                                        extra_warning=tx_msg,
+                                    )
+                                    idx_pos = op.get("item_idx")
+                                    if isinstance(idx_pos, int) and 0 <= idx_pos < len(items):
+                                        items[idx_pos] = reused_tx_item
+                                    continue
+                                if tx_action == "quarantine_ambiguous":
+                                    idx_pos = op.get("item_idx")
+                                    quarantine_tx_item = self._build_quarantine_evaluation_item(
+                                        display_candidate_id=cand_ref.candidate_id,
+                                        prediction_id=pred_id,
+                                        target_structure_id=gen_resp.structure_id,
+                                        target_chain_id=target_record.selected_chain,
+                                        candidate_chain_id=c_rec.selected_chain if c_rec else None,
+                                        mean_plddt=cand_ref.structural_metrics.mean_plddt,
+                                        is_mock=is_mock_flag,
+                                        diag_msg=tx_msg,
+                                        evaluated_at=now_iso,
+                                    )
+                                    if isinstance(idx_pos, int) and 0 <= idx_pos < len(items):
+                                        items[idx_pos] = quarantine_tx_item
+                                    evaluated_count = max(0, evaluated_count - 1)
+                                    failed_count += 1
+                                    continue
 
                         elif eval_item.status == "failed":
                             if not pred_id:
@@ -1231,6 +2055,8 @@ class EvaluationService:
                         warnings_dict: Dict[str, Any] = {
                             "warnings": (c_result.comparison_warnings if c_result else (eval_item.comparison_warnings or [])) or []
                         }
+                        if op.get("expected_eval_config") and eval_item.status == "evaluated":
+                            warnings_dict["evaluation_config"] = op["expected_eval_config"]
                         if snap_sha:
                             warnings_dict["verified_artifact_sha256"] = snap_sha
                             warnings_dict["artifact_snapshot_path"] = f".snapshots/{snap_sha}.pdb"
@@ -1323,12 +2149,14 @@ class EvaluationService:
                 )
 
         # Apply in-memory state mutations only after successful transaction commit
-        for cand_ref, rmsd, tm, aln_len in in_memory_mutations:
-            cand_ref.structural_metrics.aligned_rmsd = rmsd
-            cand_ref.structural_metrics.tm_score = tm
-            cand_ref.structural_metrics.alignment_length = aln_len
-
+        cand_by_id = {c.candidate_id: c for c in gen_resp.candidates}
         for item in items:
+            if item.status == "evaluated":
+                cand_ref = cand_by_id.get(item.candidate_id)
+                if cand_ref is not None:
+                    cand_ref.structural_metrics.aligned_rmsd = item.aligned_rmsd
+                    cand_ref.structural_metrics.tm_score = item.tm_score
+                    cand_ref.structural_metrics.alignment_length = item.alignment_length
             self._structural_evaluations[item.candidate_id] = item
 
         # 8. Determine overall batch status
@@ -1430,36 +2258,46 @@ class EvaluationService:
                             expected_sequence=cand_ref.sequence,
                         )
 
-                        # Retrieve evaluations for this candidate matching the generation's target structure
+                        # Retrieve ALL evaluations for this candidate matching the generation's target structure
                         history = eval_repo.list_history(
                             cand_model.candidate_id,
                             target_structure_id=gen_resp.structure_id,
                         )
 
-                        # Select latest evaluation strictly associated with this generation_id
-                        latest_match: Optional[StructuralEvaluationModel] = None
-                        matching_pred: Optional[StructurePredictionModel] = None
-
+                        # Filter strictly to evaluations linked to predictions belonging to this generation_id
+                        matching_recs: List[StructuralEvaluationModel] = []
+                        pred_cache: Dict[str, Optional[Any]] = {}
                         for rec in history:
-                            pred_rec = struct_repo.get_by_id(rec.prediction_id)
+                            pred_rec = pred_cache.get(rec.prediction_id)
+                            if rec.prediction_id not in pred_cache:
+                                pred_rec = struct_repo.get_by_id(rec.prediction_id)
+                                pred_cache[rec.prediction_id] = pred_rec
                             if pred_rec is not None:
                                 meta = getattr(pred_rec, "execution_metadata", None)
                                 if isinstance(meta, dict) and meta.get("generation_id") == gen_id_clean:
-                                    latest_match = rec
-                                    matching_pred = pred_rec
-                                    break
+                                    matching_recs.append(rec)
 
-                        if latest_match is not None:
+                        (
+                            canonical_rec,
+                            matching_pred,
+                            rec_ledger_id,
+                            rec_eval_ids,
+                            has_ambiguous,
+                            ambig_diag,
+                        ) = self._resolve_canonical_record_for_history(
+                            session=session,
+                            records=matching_recs,
+                            struct_repo=struct_repo,
+                            generation_id=gen_id_clean,
+                        )
+
+                        if canonical_rec is not None:
                             mean_plddt = matching_pred.mean_plddt if matching_pred else cand_ref.structural_metrics.mean_plddt
-                            warn_list = []
-                            if latest_match.warnings_json and isinstance(latest_match.warnings_json, dict):
-                                warn_list = latest_match.warnings_json.get("warnings", [])
-
-                            iso_created = _format_utc_iso(latest_match.created_at)
+                            iso_created = _format_utc_iso(canonical_rec.created_at)
                             if iso_created and (latest_eval_time is None or iso_created > latest_eval_time):
                                 latest_eval_time = iso_created
 
-                            status_val = latest_match.evaluation_status
+                            status_val = canonical_rec.evaluation_status
                             if status_val == "evaluated":
                                 evaluated_count += 1
                             elif status_val == "failed":
@@ -1474,60 +2312,24 @@ class EvaluationService:
                                 or (len(cand_model.sequence_text) if cand_model.sequence_text else None)
                                 or len(cand_ref.sequence)
                             )
-                            valid_pairs = latest_match.valid_coordinate_pair_count
-                            target_struct_id = latest_match.target_structure_id or gen_resp.structure_id
-                            target_ch_id = latest_match.target_chain_id or gen_resp.selected_chain
+                            target_struct_id = canonical_rec.target_structure_id or gen_resp.structure_id
+                            target_ch_id = canonical_rec.target_chain_id or gen_resp.selected_chain
                             target_chain_len = self._resolve_target_chain_length(
                                 target_struct_id,
                                 target_ch_id,
                             )
-                            t_aln_cov = (
-                                round(valid_pairs / target_chain_len, 4)
-                                if (valid_pairs is not None and target_chain_len and target_chain_len > 0)
-                                else None
-                            )
-                            c_aln_cov = (
-                                round(valid_pairs / cand_len, 4)
-                                if (valid_pairs is not None and cand_len and cand_len > 0)
-                                else None
-                            )
 
-                            aln_pair_id = None
-                            if (
-                                latest_match.sequence_identity is not None
-                                and target_chain_len
-                                and target_chain_len > 0
-                                and valid_pairs
-                                and valid_pairs > 0
-                            ):
-                                id_pairs = round(latest_match.sequence_identity * target_chain_len)
-                                aln_pair_id = round(float(id_pairs) / float(valid_pairs), 4)
-
-                            item = CandidateStructuralEvaluationItem(
-                                candidate_id=cid,
-                                evaluation_id=latest_match.evaluation_id,
-                                status=status_val,
-                                aligned_rmsd=latest_match.ca_rmsd_angstrom,
-                                tm_score=latest_match.fixed_alignment_tm_score,
-                                tm_score_type=latest_match.tm_score_type or "fixed_alignment_tm_score",
-                                d0_angstrom=latest_match.d0_angstrom,
-                                alignment_length=latest_match.valid_coordinate_pair_count,
-                                sequence_identity=latest_match.sequence_identity,
-                                aligned_pair_identity=aln_pair_id,
-                                target_structure_id=latest_match.target_structure_id,
-                                target_chain_id=latest_match.target_chain_id,
-                                candidate_chain_id=latest_match.candidate_chain_id,
-                                prediction_id=latest_match.prediction_id,
+                            item = self._assemble_item_from_model(
+                                rec=canonical_rec,
+                                display_candidate_id=cid,
+                                target_len=target_chain_len,
+                                cand_len=cand_len,
                                 mean_plddt=mean_plddt,
-                                target_coordinate_coverage=latest_match.target_coordinate_coverage,
-                                candidate_coordinate_coverage=latest_match.candidate_coordinate_coverage,
-                                target_alignment_coverage=t_aln_cov,
-                                candidate_alignment_coverage=c_aln_cov,
-                                is_mock=latest_match.is_mock,
-                                error_message=latest_match.error_message,
-                                skip_reason=latest_match.skip_reason,
-                                comparison_warnings=warn_list,
-                                evaluated_at=iso_created,
+                                matching_pred=matching_pred,
+                                reconciliation_id=rec_ledger_id,
+                                reconciled_evaluation_ids=rec_eval_ids,
+                                has_ambiguous_evaluations=has_ambiguous,
+                                extra_warnings=[ambig_diag] if ambig_diag else None,
                             )
                             items.append(item)
                             self._structural_evaluations[cid] = item
@@ -1549,6 +2351,7 @@ class EvaluationService:
                                 mean_plddt=cand_ref.structural_metrics.mean_plddt,
                                 is_mock=cand_ref.structural_metrics.is_mock,
                                 skip_reason=skip_reason_text,
+                                has_ambiguous_evaluations=False,
                             )
                             items.append(item)
 
@@ -1628,24 +2431,13 @@ class EvaluationService:
         candidate_id: str,
     ) -> CandidateStructuralEvaluationItem:
         """
-        Retrieves the stored structural evaluation record for an individual candidate.
+        Retrieves the canonical stored structural evaluation record for an individual candidate.
 
-        Checks in-memory cache first; falls back to durable SQLite database reconstruction.
-
-        Args:
-            candidate_id: Unique candidate identifier.
-
-        Returns:
-            CandidateStructuralEvaluationItem containing stored structural metrics.
-
-        Raises:
-            HTTPException: 404 if candidate evaluation has not been performed or does not exist.
+        Uses durable SQLite storage with canonical reconciliation resolution whenever session_factory
+        is configured, ensuring consistent selection with generation-level evaluation retrieval and
+        avoiding stale in-memory cache masks. Falls back to in-memory cache only when persistence is
+        not configured.
         """
-        item = self._structural_evaluations.get(candidate_id)
-        if item is not None:
-            return item
-
-        # Attempt retrieval from durable database if session factory is available
         if self._session_factory is not None:
             try:
                 with session_scope(self._session_factory) as session:
@@ -1656,80 +2448,45 @@ class EvaluationService:
 
                     if cand_model is not None:
                         eval_repo = StructuralEvaluationRepository(session)
+                        struct_repo = StructurePredictionRepository(session)
                         history = eval_repo.list_history(cand_model.candidate_id)
                         if history:
-                            rec = history[0]
-                            # Retrieve mean_plddt from prediction record if available
-                            struct_repo = StructurePredictionRepository(session)
-                            pred_rec = struct_repo.get_by_id(rec.prediction_id)
-                            mean_plddt = pred_rec.mean_plddt if pred_rec else None
-
-                            warn_list = []
-                            if rec.warnings_json and isinstance(rec.warnings_json, dict):
-                                warn_list = rec.warnings_json.get("warnings", [])
-
-                            # Calculate alignment coverage metrics dynamically
-                            cand_len = (
-                                cand_model.sequence_length
-                                or (len(cand_model.sequence_text) if cand_model.sequence_text else None)
+                            (
+                                canonical_rec,
+                                pred_rec,
+                                rec_ledger_id,
+                                rec_eval_ids,
+                                has_ambiguous,
+                                ambig_diag,
+                            ) = self._resolve_canonical_record_for_history(
+                                session=session,
+                                records=history,
+                                struct_repo=struct_repo,
                             )
-                            valid_pairs = rec.valid_coordinate_pair_count
-                            target_chain_len = self._resolve_target_chain_length(
-                                rec.target_structure_id,
-                                rec.target_chain_id,
-                            )
-                            t_aln_cov = (
-                                round(valid_pairs / target_chain_len, 4)
-                                if (valid_pairs is not None and target_chain_len and target_chain_len > 0)
-                                else None
-                            )
-                            c_aln_cov = (
-                                round(valid_pairs / cand_len, 4)
-                                if (valid_pairs is not None and cand_len and cand_len > 0)
-                                else None
-                            )
-
-                            aln_pair_id = None
-                            if (
-                                rec.sequence_identity is not None
-                                and target_chain_len
-                                and target_chain_len > 0
-                                and valid_pairs
-                                and valid_pairs > 0
-                            ):
-                                id_pairs = round(rec.sequence_identity * target_chain_len)
-                                aln_pair_id = round(float(id_pairs) / float(valid_pairs), 4)
-
-                            iso_created = _format_utc_iso(rec.created_at)
-
-                            reconstructed = CandidateStructuralEvaluationItem(
-                                candidate_id=candidate_id,
-                                evaluation_id=rec.evaluation_id,
-                                status=rec.evaluation_status,
-                                aligned_rmsd=rec.ca_rmsd_angstrom,
-                                tm_score=rec.fixed_alignment_tm_score,
-                                tm_score_type=rec.tm_score_type,
-                                d0_angstrom=rec.d0_angstrom,
-                                alignment_length=rec.valid_coordinate_pair_count,
-                                sequence_identity=rec.sequence_identity,
-                                aligned_pair_identity=aln_pair_id,
-                                target_structure_id=rec.target_structure_id,
-                                target_chain_id=rec.target_chain_id,
-                                candidate_chain_id=rec.candidate_chain_id,
-                                prediction_id=rec.prediction_id,
-                                mean_plddt=mean_plddt,
-                                target_coordinate_coverage=rec.target_coordinate_coverage,
-                                candidate_coordinate_coverage=rec.candidate_coordinate_coverage,
-                                target_alignment_coverage=t_aln_cov,
-                                candidate_alignment_coverage=c_aln_cov,
-                                is_mock=rec.is_mock,
-                                error_message=rec.error_message,
-                                skip_reason=rec.skip_reason,
-                                comparison_warnings=warn_list,
-                                evaluated_at=iso_created,
-                            )
-                            self._structural_evaluations[candidate_id] = reconstructed
-                            return reconstructed
+                            if canonical_rec is not None:
+                                mean_plddt = pred_rec.mean_plddt if pred_rec else None
+                                cand_len = (
+                                    cand_model.sequence_length
+                                    or (len(cand_model.sequence_text) if cand_model.sequence_text else None)
+                                )
+                                target_chain_len = self._resolve_target_chain_length(
+                                    canonical_rec.target_structure_id,
+                                    canonical_rec.target_chain_id,
+                                )
+                                reconstructed = self._assemble_item_from_model(
+                                    rec=canonical_rec,
+                                    display_candidate_id=candidate_id,
+                                    target_len=target_chain_len,
+                                    cand_len=cand_len,
+                                    mean_plddt=mean_plddt,
+                                    matching_pred=pred_rec,
+                                    reconciliation_id=rec_ledger_id,
+                                    reconciled_evaluation_ids=rec_eval_ids,
+                                    has_ambiguous_evaluations=has_ambiguous,
+                                    extra_warnings=[ambig_diag] if ambig_diag else None,
+                                )
+                                self._structural_evaluations[candidate_id] = reconstructed
+                                return reconstructed
             except HTTPException:
                 raise
             except Exception as exc:
@@ -1738,6 +2495,10 @@ class EvaluationService:
                     candidate_id,
                     str(exc),
                 )
+
+        item = self._structural_evaluations.get(candidate_id)
+        if item is not None:
+            return item
 
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

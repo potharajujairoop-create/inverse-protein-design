@@ -134,6 +134,9 @@ class StructuralProvenanceVerificationResult(BaseModel):
     warnings: List[str] = Field(default_factory=list, description="Non-fatal operational or scientific warnings")
     machine_readable_exclusion_codes: List[str] = Field(default_factory=list, description="Machine-readable diagnostic failure codes")
     evidence_summary: str = Field(..., description="Human-readable synthesis of verification basis and caveats")
+    reconciliation_id: Optional[str] = Field(None, description="ID of verified append-only evaluation reconciliation ledger row, if resolved via reconciliation")
+    reconciled_from_evaluation_ids: Optional[List[str]] = Field(None, description="Sorted list of duplicate evaluation IDs reconciled into structural_evaluation_id")
+    reconciliation_classification: Optional[str] = Field(None, description="Reconciliation proof classification (EXACT_EQUIVALENCE_PROVEN or LEGACY_REPRODUCED_EQUIVALENT)")
 
 
 THREE_TO_ONE = {
@@ -259,18 +262,14 @@ class StructuralProvenanceVerifier:
         return {}
 
     def resolve_target_artifact_sha256(self, target_structure_id: Optional[str]) -> Optional[str]:
-        """Computes SHA-256 of the target structure PDB file on disk if available."""
-        if not target_structure_id:
-            return None
-        clean_tid = target_structure_id.strip()
-        target_path = os.path.join(self.target_structures_dir, f"{clean_tid}.pdb")
-        if os.path.exists(target_path):
-            try:
-                with open(target_path, "rb") as f:
-                    return hashlib.sha256(f.read()).hexdigest()
-            except Exception:
-                return None
-        return None
+        """Computes SHA-256 of the target structure PDB file on disk via the shared resolver."""
+        from backend.services.structural_reconciliation_service import resolve_target_artifact_path_and_sha256
+
+        _, sha_hex = resolve_target_artifact_path_and_sha256(
+            target_structure_id,
+            target_structures_dir=self.target_structures_dir,
+        )
+        return sha_hex
 
     def verify_attestation(self, attestation: Optional[AttestationEvidence]) -> Tuple[bool, Optional[str]]:
         """
@@ -470,19 +469,52 @@ class StructuralProvenanceVerifier:
             target_evals = [e for e in target_evals if e.target_chain_id == target_chain_id]
 
         completed_evals = [e for e in target_evals if e.evaluation_status == "evaluated"]
+        reconciliation_outcome = None
 
         if not completed_evals:
             failed_checks.append("MISSING_STRUCTURAL_EVALUATION")
             exclusion_codes.append(ProvenanceExclusionCode.MISSING_STRUCTURAL_EVALUATION.value)
             selected_eval = None
         elif len(completed_evals) > 1:
-            failed_checks.append("AMBIGUOUS_STRUCTURAL_EVALUATIONS")
-            exclusion_codes.append(ProvenanceExclusionCode.AMBIGUOUS_STRUCTURAL_EVALUATIONS.value)
+            distinct_tids = {e.target_structure_id for e in completed_evals}
+            distinct_chains = {e.target_chain_id for e in completed_evals}
             selected_eval = None
+            if len(distinct_tids) == 1 and len(distinct_chains) == 1:
+                eff_tid = target_structure_id or completed_evals[0].target_structure_id
+                eff_chain = target_chain_id or completed_evals[0].target_chain_id
+                eff_target_sha = self.resolve_target_artifact_sha256(eff_tid)
+                from backend.services.structural_reconciliation_service import structural_reconciliation_service
+
+                rec_res = structural_reconciliation_service.resolve_reconciled_evaluation(
+                    session=session,
+                    generation_id=clean_gen,
+                    candidate_id=canonical_cid,
+                    prediction_id=selected_pred.prediction_id,
+                    target_structure_id=eff_tid,
+                    target_chain_id=eff_chain,
+                    evaluated_records=completed_evals,
+                    prediction_record=selected_pred,
+                    target_artifact_sha256=eff_target_sha,
+                    target_structures_dir=self.target_structures_dir,
+                )
+                if rec_res.reconciled and rec_res.selected_evaluation_id:
+                    matched_canonical = [
+                        e for e in completed_evals if e.evaluation_id == rec_res.selected_evaluation_id
+                    ]
+                    if len(matched_canonical) == 1:
+                        selected_eval = matched_canonical[0]
+                        reconciliation_outcome = rec_res
+                        verified_checks.append("STRUCTURAL_EVALUATION_RECONCILED")
+                        verified_checks.append("STRUCTURAL_EVALUATION_RESOLVED")
+
+            if selected_eval is None:
+                failed_checks.append("AMBIGUOUS_STRUCTURAL_EVALUATIONS")
+                exclusion_codes.append(ProvenanceExclusionCode.AMBIGUOUS_STRUCTURAL_EVALUATIONS.value)
         else:
             selected_eval = completed_evals[0]
             verified_checks.append("STRUCTURAL_EVALUATION_RESOLVED")
 
+        if selected_eval is not None:
             # Evaluation mock check
             if selected_eval.is_mock:
                 failed_checks.append("MOCK_EVIDENCE_REJECTED")
@@ -922,6 +954,9 @@ class StructuralProvenanceVerifier:
             warnings=warnings,
             machine_readable_exclusion_codes=exclusion_codes,
             evidence_summary=summary,
+            reconciliation_id=reconciliation_outcome.reconciliation_id if reconciliation_outcome else None,
+            reconciled_from_evaluation_ids=list(reconciliation_outcome.reconciled_evaluation_ids) if reconciliation_outcome else None,
+            reconciliation_classification=reconciliation_outcome.classification if reconciliation_outcome else None,
         )
 
     def verify_generation(

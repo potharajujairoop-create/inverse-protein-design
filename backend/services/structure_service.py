@@ -3,10 +3,11 @@
 import os
 import re
 import uuid
+import hashlib
 import logging
 import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from fastapi import UploadFile, HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,10 @@ from input_processing.exceptions import (
     InputProcessingError,
     PDBParsingError,
     ChainSelectionError,
+)
+from backend.services._pdb_security import (
+    read_regular_file_bytes_no_follow,
+    validate_single_path_identifier,
 )
 from backend.schemas.structure import (
     StructureUploadResponse,
@@ -518,6 +523,84 @@ class StructureService:
             )
 
         return self._processed_results[structure_id]
+
+    def get_structure_pdb_bytes(self, structure_id: str) -> Tuple[bytes, str, str]:
+        """
+        Securely retrieve the exact original uploaded PDB file bytes for a structure ID.
+
+        Validates identifier format, enforces strict Path containment (including root and leaf
+        symlink rejection before .resolve()) inside self.upload_dir, rehydrates metadata without
+        requiring POST /process or in-memory _processed_results, and never exposes server paths.
+
+        Returns:
+            Tuple of (raw_pdb_bytes, safe_download_filename, sha256_hex).
+        """
+        clean_id = validate_single_path_identifier(structure_id, "Structure ID")
+
+        raw_upload_dir = Path(self.upload_dir)
+        if raw_upload_dir.is_symlink():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Structure upload root directory cannot be a symlink.",
+            )
+
+        upload_dir_path = raw_upload_dir.resolve()
+        candidate_file = upload_dir_path / f"{clean_id}.pdb"
+
+        if candidate_file.is_symlink():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Structure file path cannot be a symlink.",
+            )
+
+        try:
+            resolved_file = candidate_file.resolve()
+            is_contained = (
+                resolved_file.is_relative_to(upload_dir_path)
+                and resolved_file != upload_dir_path
+            )
+        except Exception:
+            is_contained = False
+
+        if not is_contained:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Structure path is outside permitted upload directory.",
+            )
+
+        if not candidate_file.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Structure '{clean_id}' not found.",
+            )
+
+        if not candidate_file.is_file():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Structure '{clean_id}' target is not a regular file.",
+            )
+
+        meta = self.get_structure(clean_id)
+        if not meta:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Structure '{clean_id}' not found or unreadable as a valid PDB.",
+            )
+
+        pdb_bytes = read_regular_file_bytes_no_follow(
+            candidate_file,
+            not_found_detail=f"Structure '{clean_id}' not found.",
+            max_bytes=MAX_UPLOAD_SIZE_BYTES,
+        )
+
+        if len(pdb_bytes) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"PDB file for structure '{clean_id}' is empty.",
+            )
+
+        sha256_hex = hashlib.sha256(pdb_bytes).hexdigest().lower()
+        return pdb_bytes, f"{clean_id}.pdb", sha256_hex
 
 
 # Singleton service instance

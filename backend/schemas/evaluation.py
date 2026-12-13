@@ -108,6 +108,30 @@ class CandidateStructuralEvaluationItem(BaseModel):
         None,
         description="ISO 8601 timestamp of evaluation",
     )
+    rotation_matrix: Optional[List[List[float]]] = Field(
+        None,
+        description="3x3 proper orthogonal Kabsch rotation matrix mapping candidate coordinates to target frame under row-vector convention (Q_target = Q_cand @ R + t).",
+    )
+    translation_vector: Optional[List[float]] = Field(
+        None,
+        description="3-element Kabsch translation vector in Angstroms mapping candidate coordinates to target frame (Q_target = Q_cand @ R + t).",
+    )
+    geometry_valid: Optional[bool] = Field(
+        None,
+        description="True if Kabsch superposition geometry and rotation matrix determinant (det(R) = +1) are verified valid.",
+    )
+    reconciliation_id: Optional[str] = Field(
+        None,
+        description="Canonical append-only structural evaluation reconciliation ledger ID when multiple evaluations were resolved.",
+    )
+    reconciled_evaluation_ids: Optional[List[str]] = Field(
+        None,
+        description="Sorted list of reconciled evaluation IDs represented by canonical selection.",
+    )
+    has_ambiguous_evaluations: Optional[bool] = Field(
+        None,
+        description="True when multiple evaluations exist for this candidate without valid canonical reconciliation.",
+    )
 
 
 class GenerationStructuralEvaluationResponse(BaseModel):

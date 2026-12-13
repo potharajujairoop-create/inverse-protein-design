@@ -9,6 +9,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -16,6 +17,7 @@ import uuid
 import zipfile
 
 from fastapi import HTTPException, UploadFile, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.schemas.candidate import CandidateRecord
@@ -27,13 +29,17 @@ from backend.schemas.colab import (
     ColabImportResponse,
     ColabPredictionStatusResponse,
 )
+from backend.services._pdb_security import (
+    read_regular_file_bytes_no_follow,
+    validate_single_path_identifier,
+)
 from backend.services.generation_service import (
     GenerationService,
     generation_service as default_generation_service,
 )
 from backend.services.structure_service import structure_service
 from backend.persistence.session import session_scope, get_session_factory
-from backend.persistence.models.generation import CandidateModel
+from backend.persistence.models.generation import CandidateModel, GenerationCandidateModel
 from backend.persistence.models.structure import StructurePredictionModel
 from backend.persistence.repositories.candidate_repo import (
     CandidateRepository,
@@ -1806,6 +1812,278 @@ class ColabService:
             else 0.0
         )
         return True, matched_chain, mean_plddt, None
+
+    def get_candidate_pdb_artifact(
+        self,
+        generation_id: str,
+        candidate_id: str,
+    ) -> Tuple[bytes, Dict[str, str], str]:
+        """
+        Securely retrieve the verified ESMFold PDB artifact bytes for a specific candidate
+        belonging to a specific generation.
+
+        Enforces strictly:
+        - Safe single-component identifier syntax for generation_id and candidate_id.
+        - Configured persistence session factory (fails closed if missing).
+        - Generation and candidate existence, plus explicit generation_candidates membership.
+        - Generation-scoped StructurePredictionModel lookup (execution_metadata.generation_id);
+          legacy predictions lacking generation attribution fail closed.
+        - Ambiguity rejection when multiple completed predictions exist for the same identity.
+        - Completed status, 'pdb' format, mock quarantine rejection, and SHA-256 verification.
+        - Path containment (plus symlink rejection) strictly under predicted_structures_dir / generation_id.
+
+        Returns:
+            Tuple of (pdb_bytes, response_headers_dict, safe_download_filename).
+        """
+        gen_id_clean = validate_single_path_identifier(generation_id, "generation_id")
+        cand_id_clean = validate_single_path_identifier(candidate_id, "candidate_id")
+
+        if self._session_factory is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Persistence session factory is not configured.",
+            )
+
+        raw_root = Path(self.predicted_structures_dir)
+        if raw_root.is_symlink():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Predicted structures root directory cannot be a symlink.",
+            )
+
+        canonical_root = raw_root.resolve()
+        raw_gen_dir = canonical_root / gen_id_clean
+        if raw_gen_dir.is_symlink():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Generation prediction directory cannot be a symlink.",
+            )
+
+        gen_dir = raw_gen_dir.resolve()
+        if not gen_dir.is_relative_to(canonical_root) or gen_dir == canonical_root:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid generation prediction directory containment.",
+            )
+
+        with session_scope(self._session_factory) as session:
+            gen_repo = GenerationRepository(session)
+            cand_repo = CandidateRepository(session)
+            struct_repo = StructurePredictionRepository(session)
+
+            if gen_repo.get_by_id(gen_id_clean) is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Generation '{gen_id_clean}' not found.",
+                )
+
+            try:
+                cand_model = cand_repo.get_by_id(cand_id_clean)
+            except CandidateSequenceCollisionError:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Candidate identifier '{cand_id_clean}' is ambiguous.",
+                )
+
+            if cand_model is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Candidate '{cand_id_clean}' not found.",
+                )
+
+            membership = session.scalars(
+                select(GenerationCandidateModel).where(
+                    GenerationCandidateModel.generation_id == gen_id_clean,
+                    GenerationCandidateModel.candidate_id == cand_model.candidate_id,
+                )
+            ).first()
+            if membership is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Candidate '{cand_id_clean}' does not belong to generation '{gen_id_clean}'.",
+                )
+
+            all_preds = struct_repo.list_by_candidate(cand_model.candidate_id)
+            gen_preds: List[StructurePredictionModel] = []
+            for pred in all_preds:
+                meta = pred.execution_metadata
+                if isinstance(meta, dict):
+                    meta_gid = meta.get("generation_id")
+                    if isinstance(meta_gid, str) and meta_gid.strip() == gen_id_clean:
+                        gen_preds.append(pred)
+
+            if not gen_preds:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=(
+                        f"No generation-attributed structure prediction found for candidate "
+                        f"'{cand_id_clean}' in generation '{gen_id_clean}'."
+                    ),
+                )
+
+            completed_preds = [p for p in gen_preds if p.status == "completed"]
+            if len(completed_preds) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f"Multiple ambiguous completed structure predictions ({len(completed_preds)}) exist "
+                        f"for candidate '{cand_id_clean}' in generation '{gen_id_clean}'."
+                    ),
+                )
+
+            if len(completed_preds) == 0:
+                statuses = sorted({p.status for p in gen_preds})
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=(
+                        f"No completed structure prediction available for candidate '{cand_id_clean}' "
+                        f"in generation '{gen_id_clean}' (recorded status: {', '.join(statuses)})."
+                    ),
+                )
+
+            selected_pred = completed_preds[0]
+
+            if bool(selected_pred.is_mock):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Mock structure prediction rejected by scientific mock quarantine policy.",
+                )
+
+            fmt = (selected_pred.output_structure_format or "").strip().lower()
+            if fmt != "pdb":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unsupported structure format '{selected_pred.output_structure_format}'; only PDB artifacts are served.",
+                )
+
+            raw_path_str = (selected_pred.output_structure_path or "").strip()
+            if not raw_path_str:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Predicted structure artifact path is missing.",
+                )
+
+            stored_sha = (selected_pred.structure_file_sha256 or "").strip().lower()
+            if not re.fullmatch(r"^[0-9a-f]{64}$", stored_sha):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Stored structure artifact SHA-256 digest is missing or invalid.",
+                )
+
+            prediction_id = selected_pred.prediction_id
+            confidence_prov = selected_pred.confidence_provenance or "unverified"
+            canonical_cid = cand_model.candidate_id
+
+        # Validate relative path discipline, reject absolute paths, and walk EVERY unresolved component
+        raw_norm = raw_path_str.replace("\\", "/")
+        raw_path_obj = Path(raw_path_str)
+        if raw_path_obj.is_absolute() or bool(raw_path_obj.drive) or raw_norm.startswith("/"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Absolute predicted structure artifact paths are not permitted.",
+            )
+
+        raw_parts = [p for p in raw_norm.split("/") if p not in ("", ".")]
+        if (
+            not raw_parts
+            or any(p == ".." for p in raw_parts)
+            or any(part == ".." for part in raw_path_obj.parts)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Predicted structure path contains disallowed traversal segments.",
+            )
+
+        if len(raw_parts) >= 2 and raw_parts[0] == "results" and raw_parts[1] == "predicted_structures":
+            rel_parts = raw_parts[2:]
+        else:
+            rel_parts = raw_parts
+
+        if len(rel_parts) < 2 or rel_parts[0] != gen_id_clean:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Predicted structure path is outside permitted generation prediction directory.",
+            )
+
+        probe = canonical_root
+        for part in rel_parts:
+            probe = probe / part
+            if probe.is_symlink():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Predicted structure path traverses or targets a symlink, which is not permitted.",
+                )
+
+        try:
+            resolved_path = probe.resolve()
+            is_contained = (
+                resolved_path.is_relative_to(canonical_root)
+                and resolved_path.is_relative_to(gen_dir)
+                and resolved_path != canonical_root
+                and resolved_path != gen_dir
+            )
+        except Exception:
+            is_contained = False
+
+        if not is_contained:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Predicted structure path is outside permitted generation prediction directory.",
+            )
+
+        if resolved_path.suffix.lower() != ".pdb":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Predicted structure artifact does not have a .pdb extension.",
+            )
+
+        if not probe.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Predicted structure PDB file not found on disk.",
+            )
+
+        if not probe.is_file():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Predicted structure target is not a regular file.",
+            )
+
+        pdb_bytes = read_regular_file_bytes_no_follow(
+            probe,
+            not_found_detail="Predicted structure PDB file not found on disk.",
+        )
+
+        if len(pdb_bytes) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Predicted structure PDB file is empty.",
+            )
+
+        if PDB_MOCK_MARKER in pdb_bytes[:4000].decode("latin1", errors="ignore"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Mock structure artifact content rejected by scientific mock quarantine policy.",
+            )
+
+        actual_sha = hashlib.sha256(pdb_bytes).hexdigest().lower()
+        if actual_sha != stored_sha:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Predicted structure artifact SHA-256 verification failed against stored digest.",
+            )
+
+        safe_filename = f"{canonical_cid[:17]}.pdb"
+        headers = {
+            "Content-Disposition": f'inline; filename="{safe_filename}"',
+            "X-Artifact-SHA256": actual_sha,
+            "X-Prediction-ID": prediction_id,
+            "X-Confidence-Provenance": confidence_prov,
+            "X-Generation-ID": gen_id_clean,
+            "X-Candidate-ID": canonical_cid,
+            "Cache-Control": "no-store",
+        }
+        return pdb_bytes, headers, safe_filename
 
 
 # Singleton instance

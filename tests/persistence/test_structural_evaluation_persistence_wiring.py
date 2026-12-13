@@ -422,7 +422,8 @@ def test_generation_structural_evaluation_deterministic_latest(tmp_path, isolate
         first_resp = eval_svc.evaluate_generation_candidate_structures(gen_id, allow_mock=False)
         first_eval_id = first_resp.items[0].evaluation_id
 
-        # Second evaluation (e.g. re-run)
+        # Second evaluation under a distinct scientific parameter creates a new historical record
+        eval_svc.comparator.aligner.gap_open_score = -12.0
         second_resp = eval_svc.evaluate_generation_candidate_structures(gen_id, allow_mock=False)
         second_eval_id = second_resp.items[0].evaluation_id
 
